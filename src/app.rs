@@ -282,7 +282,7 @@ impl DropLite {
 
     // ------------------------------------------------------------ 窗口编排
 
-    fn handle_tray(&mut self, event: TrayEvent) {
+    pub(crate) fn handle_tray(&mut self, event: TrayEvent) {
         match event {
             TrayEvent::ShowSettings | TrayEvent::DoubleClick => self.want_settings = true,
             TrayEvent::ToggleProfile(index) => self.toggle_profile(index),

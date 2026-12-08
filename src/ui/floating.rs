@@ -1,7 +1,7 @@
 //! 悬浮图标窗口：一个透明、置顶、不抢焦点的小窗，里面画着品牌圆盘。
 //!
 //! 交互与旧版一致：拖着文件悬停会亮起光环并在旁边弹出规则预览，松手开始处理；
-//! 处理期间圆盘变成旋转的进度环；按住图标可以拖动，双击打开设置，右键有快捷菜单。
+//! 处理期间圆盘变成旋转的进度环；按住图标可以拖动，双击打开设置，右键菜单与托盘一致。
 
 use std::time::Duration;
 
@@ -12,6 +12,7 @@ use cpui::{
 
 use crate::app::{Drag, DropLite, TAG_ICON};
 use crate::platform::{self, MenuEntry};
+use crate::tray::TrayEvent;
 use crate::{logging, model};
 
 /// 圆盘上箭头的多边形（相对圆盘包围盒的 0–1 坐标）。
@@ -249,10 +250,22 @@ fn drag_icon(app: &mut DropLite, ui: &mut Ui<'_>, response: &Response) {
     }
 }
 
-/// 右键菜单：用系统菜单弹在悬浮窗外面。
+/// 悬浮图标菜单里的条目编号；动作与菜单项顺序跟托盘保持一致。
+mod menu_id {
+    pub const SETTINGS: usize = 1;
+    pub const RESET: usize = 2;
+    pub const PAUSE: usize = 3;
+    pub const AUTOSTART: usize = 4;
+    pub const LOGS: usize = 5;
+    pub const QUIT: usize = 6;
+    /// 档案勾选项从这个编号开始，按配置顺序往下排。
+    pub const PROFILE_BASE: usize = 100;
+}
+
+/// 右键菜单：条目与托盘菜单一致，选中后走同一套 [`TrayEvent`] 处理。
 ///
 /// CPUI 的 `context_menu` 画在窗口内部，56×56 的悬浮窗会把整个菜单裁掉；系统菜单还能
-/// 点到外面自动关掉。
+/// 点到外面自动关掉，也能挂「档案」子菜单。
 fn icon_menu(app: &mut DropLite, ui: &Ui<'_>, profile_id: &str) {
     if app.config.profile(profile_id).is_none() {
         return;
@@ -260,39 +273,77 @@ fn icon_menu(app: &mut DropLite, ui: &Ui<'_>, profile_id: &str) {
     let Some(owner) = platform::menu_owner(ui) else {
         return;
     };
-    let paused = app.paused;
-    let entries = [
-        MenuEntry::Item {
-            label: "设置…".into(),
-            checked: false,
-        },
-        MenuEntry::Separator,
-        MenuEntry::Item {
-            label: "隐藏此图标".into(),
-            checked: false,
-        },
-        MenuEntry::Item {
-            label: if paused { "继续处理" } else { "暂停处理" }.into(),
-            checked: paused,
-        },
-        MenuEntry::Separator,
-        MenuEntry::Item {
-            label: "退出 DropLite".into(),
-            checked: false,
-        },
-    ];
 
-    match platform::popup_menu(owner, &entries) {
-        Some(0) => {
+    let paused = app.paused;
+    let autostart = platform::autostart_enabled();
+    let profiles: Vec<(String, bool)> = (app.config.profiles.iter())
+        .map(|profile| (profile.name.clone(), profile.show_icon))
+        .collect();
+
+    let mut entries = vec![MenuEntry::Item {
+        id: menu_id::SETTINGS,
+        label: "打开设置…".into(),
+        checked: false,
+    }];
+    if !profiles.is_empty() {
+        let items = (profiles.iter().enumerate())
+            .map(|(index, (name, shown))| MenuEntry::Item {
+                id: menu_id::PROFILE_BASE + index,
+                label: name.clone(),
+                checked: *shown,
+            })
+            .collect();
+        entries.push(MenuEntry::Submenu {
+            label: "档案".into(),
+            entries: items,
+        });
+    }
+    entries.push(MenuEntry::Separator);
+    entries.push(MenuEntry::Item {
+        id: menu_id::RESET,
+        label: "重置图标位置".into(),
+        checked: false,
+    });
+    entries.push(MenuEntry::Item {
+        id: menu_id::PAUSE,
+        label: if paused { "继续处理" } else { "暂停处理" }.into(),
+        checked: paused,
+    });
+    entries.push(MenuEntry::Item {
+        id: menu_id::AUTOSTART,
+        label: "开机自启".into(),
+        checked: autostart,
+    });
+    entries.push(MenuEntry::Separator);
+    entries.push(MenuEntry::Item {
+        id: menu_id::LOGS,
+        label: "打开日志文件夹".into(),
+        checked: false,
+    });
+    entries.push(MenuEntry::Item {
+        id: menu_id::QUIT,
+        label: "退出 DropLite".into(),
+        checked: false,
+    });
+
+    let Some(id) = platform::popup_menu(owner, &entries) else {
+        return;
+    };
+
+    match id {
+        menu_id::SETTINGS => {
+            // 从哪个图标点的，设置窗口就停在哪个档案。
             app.settings.focus_profile = Some(profile_id.to_owned());
-            app.want_settings = true;
+            app.handle_tray(TrayEvent::ShowSettings);
         }
-        Some(2) => app.set_icon_visible(profile_id, false),
-        Some(3) => {
-            app.paused = !paused;
-            app.tray_dirty = true;
+        menu_id::RESET => app.handle_tray(TrayEvent::ResetPositions),
+        menu_id::PAUSE => app.handle_tray(TrayEvent::TogglePause),
+        menu_id::AUTOSTART => app.handle_tray(TrayEvent::ToggleAutostart),
+        menu_id::LOGS => app.handle_tray(TrayEvent::OpenLogs),
+        menu_id::QUIT => app.handle_tray(TrayEvent::Quit),
+        other if (menu_id::PROFILE_BASE..menu_id::PROFILE_BASE + profiles.len()).contains(&other) => {
+            app.handle_tray(TrayEvent::ToggleProfile(other - menu_id::PROFILE_BASE));
         }
-        Some(5) => app.want_quit = true,
         _ => {}
     }
 }

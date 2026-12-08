@@ -328,10 +328,19 @@ pub enum MenuEntry {
     Separator,
     /// 一行文字，可以带勾。
     Item {
+        /// 调用方给这一项编的号（必须非 0），点中时 `popup_menu` 原样返回。
+        id: usize,
         /// 显示的文字。
         label: String,
         /// 是否打勾。
         checked: bool,
+    },
+    /// 二级菜单。
+    Submenu {
+        /// 显示的文字。
+        label: String,
+        /// 子菜单里的条目。
+        entries: Vec<MenuEntry>,
     },
 }
 
@@ -353,16 +362,15 @@ pub fn menu_owner(_ui: &cpui::Ui<'_>) -> Option<isize> {
     None
 }
 
-/// 在光标处弹出系统右键菜单，返回选中的条目在 `entries` 里的下标。
+/// 在光标处弹出系统右键菜单，返回被点中的条目 `id`（取消时 `None`）。
 ///
 /// 菜单是系统画的弹出窗，不受悬浮窗尺寸限制，点到外面会自己消失。
 #[cfg(windows)]
 pub fn popup_menu(owner: isize, entries: &[MenuEntry]) -> Option<usize> {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_CHECKED, MF_SEPARATOR,
-        MF_STRING, PostMessageW, SetForegroundWindow, TrackPopupMenu, TPM_RETURNCMD,
-        TPM_RIGHTBUTTON, WM_NULL,
+        CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW, SetForegroundWindow,
+        TrackPopupMenu, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
     };
 
     let owner = owner as *mut core::ffi::c_void;
@@ -372,22 +380,7 @@ pub fn popup_menu(owner: isize, entries: &[MenuEntry]) -> Option<usize> {
         if handle.is_null() {
             return None;
         }
-        for (index, entry) in entries.iter().enumerate() {
-            match entry {
-                MenuEntry::Separator => {
-                    AppendMenuW(handle, MF_SEPARATOR, 0, std::ptr::null());
-                }
-                MenuEntry::Item { label, checked } => {
-                    let mut flags = MF_STRING;
-                    if *checked {
-                        flags |= MF_CHECKED;
-                    }
-                    let text: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
-                    // 编号从 1 开始：0 表示菜单被取消。
-                    AppendMenuW(handle, flags, index + 1, text.as_ptr());
-                }
-            }
-        }
+        append_entries(handle, entries);
 
         let mut point = POINT { x: 0, y: 0 };
         GetCursorPos(&mut point);
@@ -403,9 +396,53 @@ pub fn popup_menu(owner: isize, entries: &[MenuEntry]) -> Option<usize> {
             std::ptr::null(),
         );
         PostMessageW(owner, WM_NULL, 0, 0);
+        // 子菜单挂在父菜单上，这一步一并销毁。
         DestroyMenu(handle);
-        (selected > 0).then(|| selected as usize - 1)
+        // 0 表示菜单被取消。
+        (selected > 0).then(|| selected as usize)
     }
+}
+
+/// 把一组条目追加到菜单上，子菜单递归建好后挂在父菜单下。
+///
+/// # Safety
+/// `handle` 必须是有效的菜单句柄。
+#[cfg(windows)]
+unsafe fn append_entries(handle: *mut core::ffi::c_void, entries: &[MenuEntry]) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    };
+
+    for entry in entries {
+        match entry {
+            MenuEntry::Separator => {
+                AppendMenuW(handle, MF_SEPARATOR, 0, std::ptr::null());
+            }
+            MenuEntry::Item { id, label, checked } => {
+                let mut flags = MF_STRING;
+                if *checked {
+                    flags |= MF_CHECKED;
+                }
+                let text = wide(label);
+                AppendMenuW(handle, flags, *id, text.as_ptr());
+            }
+            MenuEntry::Submenu { label, entries } => {
+                let sub = CreatePopupMenu();
+                if sub.is_null() {
+                    continue;
+                }
+                append_entries(sub, entries);
+                let text = wide(label);
+                AppendMenuW(handle, MF_POPUP, sub as usize, text.as_ptr());
+            }
+        }
+    }
+}
+
+/// NUL 结尾的宽字符，活到菜单条目追加完为止。
+#[cfg(windows)]
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// 非 Windows 平台不弹菜单。
