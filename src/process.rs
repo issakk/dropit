@@ -117,11 +117,19 @@ impl ItemError {
     }
 }
 
+/// 移动 / 复制的落点：目标文件夹用于气泡摘要，完整路径用于日志。
+struct Placed {
+    /// 目标文件夹本身。
+    dir: PathBuf,
+    /// 文件/文件夹的实际落点（可能与文件名不同，如同名自动改名）。
+    dest: PathBuf,
+}
+
 /// 处理成功后的分类，用来累加统计与记日志。
 enum Done {
-    Moved(String),
-    Copied(String),
-    Renamed,
+    Moved(Placed),
+    Copied(Placed),
+    Renamed(PathBuf),
     Opened,
     Extracted,
     Nothing,
@@ -193,7 +201,7 @@ fn perform(
     match rule.action {
         Action::Move => move_one(rule, item).map(Done::Moved),
         Action::Copy => copy_one(rule, item, result, log).map(Done::Copied),
-        Action::Rename => rename_one(rule, item, index).map(|()| Done::Renamed),
+        Action::Rename => rename_one(rule, item, index).map(Done::Renamed),
         Action::Open => open_one(item).map(|()| Done::Opened),
         Action::Extract => extract_one(rule, item, result, log).map(|()| Done::Extracted),
         Action::Recycle | Action::Compress | Action::Ignore => Ok(Done::Nothing),
@@ -207,29 +215,42 @@ fn record_done(
     log: &(dyn Fn(&str) + Sync),
 ) {
     match outcome {
-        Done::Moved(target) => {
+        Done::Moved(placed) => {
             let mut guard = lock(result);
             guard.moved += 1;
-            guard.note_target(Path::new(&target));
+            guard.note_target(&placed.dir);
             drop(guard);
-            log(&format!("moved: {} -> {target}", item.display()));
+            log(&format!(
+                "moved: {} -> {}",
+                item.display(),
+                placed.dest.display()
+            ));
         }
-        Done::Copied(target) => {
+        Done::Copied(placed) => {
             let mut guard = lock(result);
             guard.copied += 1;
-            guard.note_target(Path::new(&target));
+            guard.note_target(&placed.dir);
             drop(guard);
-            log(&format!("copied: {} -> {target}", item.display()));
+            log(&format!(
+                "copied: {} -> {}",
+                item.display(),
+                placed.dest.display()
+            ));
         }
-        Done::Renamed => {
+        Done::Renamed(destination) => {
             lock(result).renamed += 1;
-            log(&format!("renamed: {}", item.display()));
+            log(&format!(
+                "renamed: {} -> {}",
+                item.display(),
+                destination.display()
+            ));
         }
         Done::Opened => {
             lock(result).opened += 1;
             log(&format!("opened: {}", item.display()));
         }
-        Done::Extracted => log(&format!("extracted: {}", item.display())),
+        // 解压的每个落点已经在 `extract_one` 里逐条记了。
+        Done::Extracted => {}
         Done::Nothing => {}
     }
 }
@@ -290,7 +311,7 @@ fn for_each(items: &[PathBuf], each: &(dyn Fn(usize, &Path) + Sync)) {
 
 // ---------------------------------------------------------------- 动作
 
-fn move_one(rule: &Rule, src: &Path) -> Result<String, ItemError> {
+fn move_one(rule: &Rule, src: &Path) -> Result<Placed, ItemError> {
     let target_dir = required_target(rule, src)?;
     fs::create_dir_all(&target_dir).map_err(|error| fs_error(&target_dir, error))?;
 
@@ -302,7 +323,10 @@ fn move_one(rule: &Rule, src: &Path) -> Result<String, ItemError> {
     } else {
         move_file_with_retry(src, &destination, rule.conflict)?;
     }
-    Ok(target_dir.display().to_string())
+    Ok(Placed {
+        dir: target_dir,
+        dest: destination,
+    })
 }
 
 fn copy_one(
@@ -310,7 +334,7 @@ fn copy_one(
     src: &Path,
     result: &Mutex<ProcessResult>,
     log: &(dyn Fn(&str) + Sync),
-) -> Result<String, ItemError> {
+) -> Result<Placed, ItemError> {
     let target_dir = required_target(rule, src)?;
     fs::create_dir_all(&target_dir).map_err(|error| fs_error(&target_dir, error))?;
 
@@ -322,10 +346,13 @@ fn copy_one(
     } else {
         copy_file_with_retry(src, &destination, rule.conflict)?;
     }
-    Ok(target_dir.display().to_string())
+    Ok(Placed {
+        dir: target_dir,
+        dest: destination,
+    })
 }
 
-fn rename_one(rule: &Rule, src: &Path, index: usize) -> Result<(), ItemError> {
+fn rename_one(rule: &Rule, src: &Path, index: usize) -> Result<PathBuf, ItemError> {
     let template = {
         let raw = rule.target_path.trim();
         if raw.is_empty() {
@@ -344,10 +371,11 @@ fn rename_one(rule: &Rule, src: &Path, index: usize) -> Result<(), ItemError> {
 
     let destination = resolve_conflict(&parent.join(new_name), rule.conflict)?;
     if src.is_dir() {
-        move_dir(src, &destination, rule.conflict)
+        move_dir(src, &destination, rule.conflict)?;
     } else {
-        move_file_with_retry(src, &destination, rule.conflict)
+        move_file_with_retry(src, &destination, rule.conflict)?;
     }
+    Ok(destination)
 }
 
 fn open_one(item: &Path) -> Result<(), ItemError> {
@@ -457,6 +485,11 @@ fn extract_one(
 
         let mut output = File::create(&destination).map_err(|error| fs_error(&destination, error))?;
         io::copy(&mut entry, &mut output).map_err(|error| fs_error(&destination, error))?;
+        log(&format!(
+            "extracted: {} -> {}",
+            item.display(),
+            destination.display()
+        ));
         extracted += 1;
     }
 

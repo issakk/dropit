@@ -427,35 +427,27 @@ impl WorkArea {
     }
 }
 
-/// 首次运行生成的配置：一个 Main 档案，带两条示例规则。
+/// 首次运行生成的配置：一个 Main 档案，带上全部常用分类规则（目标都是相对路径）。
 pub fn first_run_config(work_area: WorkArea) -> Config {
     let config = Config::default();
     let size = config.icon_size();
-    let user = std::env::var("USERPROFILE").unwrap_or_default();
-    let pictures = join(&user, &["Pictures", "Collected"]);
-    let documents = join(&user, &["Documents", "Collected"]);
+    let destinations = PRESETS
+        .iter()
+        .map(|preset| Rule {
+            name: preset.name.to_owned(),
+            action: Action::Move,
+            pattern: preset.pattern.to_owned(),
+            target_path: preset.target.to_owned(),
+            ..Rule::default()
+        })
+        .collect();
 
     let profile = Profile {
         name: "Main".into(),
         icon_color_argb: DEFAULT_ICON_COLOR,
         x: work_area.right - size - 40,
         y: work_area.top + 80,
-        destinations: vec![
-            Rule {
-                name: "收集图片".into(),
-                action: Action::Move,
-                pattern: "*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.webp".into(),
-                target_path: pictures,
-                ..Rule::default()
-            },
-            Rule {
-                name: "收集文档".into(),
-                action: Action::Move,
-                pattern: "*.pdf;*.docx;*.doc;*.xlsx;*.pptx;*.txt".into(),
-                target_path: documents,
-                ..Rule::default()
-            },
-        ],
+        destinations,
         ..Profile::default()
     };
 
@@ -465,17 +457,6 @@ pub fn first_run_config(work_area: WorkArea) -> Config {
     }
 }
 
-fn join(base: &str, parts: &[&str]) -> String {
-    let mut path = base.to_owned();
-    for part in parts {
-        if !path.is_empty() && !path.ends_with('\\') && !path.ends_with('/') {
-            path.push('\\');
-        }
-        path.push_str(part);
-    }
-    path
-}
-
 /// 内置的常用文件分类掩码，可在设置里一键生成规则。
 #[derive(Debug, Clone, Copy)]
 pub struct Preset {
@@ -483,7 +464,7 @@ pub struct Preset {
     pub name: &'static str,
     /// 文件掩码。
     pub pattern: &'static str,
-    /// 默认目标文件夹。
+    /// 默认目标文件夹：相对路径，以拖入项所在文件夹为基准。
     pub target: &'static str,
 }
 
@@ -492,62 +473,62 @@ pub const PRESETS: [Preset; 12] = [
     Preset {
         name: "图片",
         pattern: "*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.webp;*.tif;*.tiff;*.svg;*.heic;*.ico;*.raw;*.cr2;*.nef",
-        target: "%USERPROFILE%\\Pictures\\图片",
+        target: "图片",
     },
     Preset {
         name: "视频",
         pattern: "*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.flv;*.webm;*.m4v;*.mpg;*.mpeg;*.ts;*.rmvb",
-        target: "%USERPROFILE%\\Videos\\视频",
+        target: "视频",
     },
     Preset {
         name: "音频",
         pattern: "*.mp3;*.flac;*.wav;*.aac;*.ogg;*.m4a;*.wma;*.ape;*.opus;*.mid",
-        target: "%USERPROFILE%\\Music\\音乐",
+        target: "音乐",
     },
     Preset {
         name: "文档",
         pattern: "*.pdf;*.doc;*.docx;*.xls;*.xlsx;*.ppt;*.pptx;*.txt;*.md;*.rtf;*.csv;*.wps;*.et;*.dps",
-        target: "%USERPROFILE%\\Documents\\文档",
+        target: "文档",
     },
     Preset {
         name: "压缩包",
         pattern: "*.zip;*.rar;*.7z;*.tar;*.gz;*.bz2;*.xz;*.cab",
-        target: "%USERPROFILE%\\Documents\\压缩包",
+        target: "压缩包",
     },
     Preset {
         name: "光盘镜像",
         pattern: "*.iso;*.img;*.vhd;*.vhdx;*.mds;*.nrg",
-        target: "%USERPROFILE%\\Documents\\光盘镜像",
+        target: "光盘镜像",
     },
     Preset {
         name: "电子书",
         pattern: "*.epub;*.mobi;*.azw3;*.azw;*.fb2;*.djvu;*.caj",
-        target: "%USERPROFILE%\\Documents\\电子书",
+        target: "电子书",
     },
     Preset {
         name: "安装包",
         pattern: "*.exe;*.msi;*.msix;*.appx;*.apk",
-        target: "%USERPROFILE%\\Downloads\\安装包",
+        target: "安装包",
     },
     Preset {
         name: "字体",
         pattern: "*.ttf;*.otf;*.fon;*.woff;*.woff2",
-        target: "%USERPROFILE%\\Documents\\字体",
+        target: "字体",
     },
     Preset {
         name: "代码与脚本",
         pattern: "*.cs;*.py;*.js;*.ts;*.jsx;*.tsx;*.vue;*.java;*.c;*.cpp;*.h;*.go;*.rs;*.php;*.html;*.css;*.json;*.xml;*.yml;*.yaml;*.sql;*.sh;*.ps1;*.bat;*.cmd",
-        target: "%USERPROFILE%\\Documents\\代码",
+        target: "代码",
     },
     Preset {
         name: "设计源文件",
         pattern: "*.psd;*.ai;*.cdr;*.xd;*.fig;*.sketch;*.indd;*.dwg;*.dxf",
-        target: "%USERPROFILE%\\Documents\\设计文件",
+        target: "设计文件",
     },
     Preset {
         name: "种子文件",
         pattern: "*.torrent",
-        target: "%USERPROFILE%\\Downloads\\种子",
+        target: "种子",
     },
 ];
 
@@ -662,8 +643,10 @@ mod tests {
         assert_eq!(profile.name, "Main");
         assert_eq!(profile.x, 1920 - 56 - 40);
         assert_eq!(profile.y, 80);
-        assert_eq!(profile.destinations.len(), 2);
+        assert_eq!(profile.destinations.len(), PRESETS.len());
         assert_eq!(profile.destinations[0].action, Action::Move);
+        // 默认规则用相对路径，落在拖入项所在文件夹下。
+        assert_eq!(profile.destinations[0].target_path, "图片");
     }
 
     #[test]
