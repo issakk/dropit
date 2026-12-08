@@ -292,7 +292,7 @@ impl DropLite {
 
         for (id, shown, x, y) in profiles {
             let window = floating_window(&id);
-            let open = app.is_window_open(window);
+            let open = app.windows().contains(&window);
             if !shown {
                 if open {
                     app.close_window(window);
@@ -313,7 +313,7 @@ impl DropLite {
 
         // 设置窗口
         if self.want_settings {
-            if !app.is_window_open(settings_window()) {
+            if !app.windows().contains(&settings_window()) {
                 let focus = self.settings.focus_profile.clone();
                 let config = self.config.clone();
                 self.settings.begin(&config, focus.as_deref());
@@ -321,7 +321,7 @@ impl DropLite {
             }
             self.want_settings = false;
         }
-        if app.is_window_open(settings_window()) {
+        if app.windows().contains(&settings_window()) {
             self.settings.open = true;
         } else {
             self.settings.open = false;
@@ -331,7 +331,7 @@ impl DropLite {
         let hovering: Vec<String> = self.hover.iter().cloned().collect();
         for id in hovering {
             let window = preview_window(&id);
-            if app.is_window_open(window) {
+            if app.windows().contains(&window) {
                 continue;
             }
             let Some(profile) = self.config.profile(&id) else {
@@ -342,7 +342,7 @@ impl DropLite {
         }
         let open_previews: Vec<String> = (self.config.profiles.iter())
             .map(|profile| profile.id.clone())
-            .filter(|id| app.is_window_open(preview_window(id)))
+            .filter(|id| app.windows().contains(&preview_window(id)))
             .collect();
         for id in open_previews {
             if !self.hover.contains(&id) {

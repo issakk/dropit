@@ -42,8 +42,8 @@ pub fn show(app: &mut DropLite, ui: &mut Ui<'_>, profile_id: &str) {
                 .gap(6)
                 .bg(theme.surface)
                 .border(1, theme.border)
-                .rounded_lg()
-                .shadow_md(),
+                .rounded(theme.radius_lg)
+                .shadow(16.0, 4.0, theme.shadow),
         )
         .children(|ui| {
             ui.row().w_fill().gap(8).children(|ui| {

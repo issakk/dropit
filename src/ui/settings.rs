@@ -363,7 +363,7 @@ pub fn show(app: &mut DropLite, ui: &mut Ui<'_>) {
                             ..Profile::default()
                         };
                         let hue = (state.draft.profiles.len() * 67) % 360;
-                        let (red, green, blue) = hue_color(hue);
+                        let (red, green, blue) = hue_color(hue as i32);
                         profile.set_icon_rgb(red, green, blue);
                         state.draft.profiles.push(profile);
                         state.selected_profile = state.draft.profiles.len() - 1;
