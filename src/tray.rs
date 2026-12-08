@@ -309,7 +309,7 @@ mod imp {
             let pixels = crate::brand::render(rgb.0, rgb.1, rgb.2, size);
             let icon = create_icon(&pixels, size as usize, size as usize);
 
-            let mut data = notify_data(window, icon, &tooltip);
+            let data = notify_data(window, icon, &tooltip);
             if Shell_NotifyIconW(NIM_ADD, &data) == 0 {
                 // 托盘不可用（例如资源管理器没起来）：别拖着应用。
                 if !icon.is_null() {

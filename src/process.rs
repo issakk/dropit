@@ -403,7 +403,8 @@ fn extract_one(
         let parent = item
             .parent()
             .ok_or_else(|| ItemError::fail("无法确定所在文件夹"))?;
-        let (stem, _) = rules::split_extension(&rules::file_name(item));
+        let name = rules::file_name(item);
+        let (stem, _) = rules::split_extension(&name);
         parent.join(stem)
     } else {
         PathBuf::from(rules::expand_env(raw))
@@ -1039,8 +1040,6 @@ mod tests {
 
     #[test]
     fn compressing_appends_into_one_archive() {
-        use std::io::Write;
-
         let directory = scratch("compress");
         let target = directory.join("target");
         let rule = Rule {
