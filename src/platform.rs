@@ -439,12 +439,6 @@ unsafe fn append_entries(handle: *mut core::ffi::c_void, entries: &[MenuEntry]) 
     }
 }
 
-/// NUL 结尾的宽字符，活到菜单条目追加完为止。
-#[cfg(windows)]
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 /// 非 Windows 平台不弹菜单。
 #[cfg(not(windows))]
 pub fn popup_menu(_owner: isize, _entries: &[MenuEntry]) -> Option<usize> {
