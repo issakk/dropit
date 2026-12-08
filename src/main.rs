@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod brand;
 mod clock;
 mod logging;
 mod model;
@@ -13,6 +14,7 @@ mod platform;
 mod process;
 mod rules;
 mod store;
+mod tray;
 
 fn main() {
     let config = store::load();

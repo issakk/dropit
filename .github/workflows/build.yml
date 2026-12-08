@@ -26,17 +26,45 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Type check
-        run: cargo check --all-targets
+        shell: pwsh
+        run: |
+          cargo check --all-targets 2>&1 | Tee-Object -FilePath check.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Unit tests
-        run: cargo test
+        shell: pwsh
+        run: |
+          cargo test 2>&1 | Tee-Object -FilePath test.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Clippy (advisory)
         continue-on-error: true
         run: cargo clippy --all-targets -- -W clippy::all
 
       - name: Build release exe
-        run: cargo build --release
+        shell: pwsh
+        run: |
+          cargo build --release 2>&1 | Tee-Object -FilePath build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # 失败时把编译/测试输出贴到提交评论，方便在无日志权限的环境里定位。
+      - name: Report failure
+        if: failure()
+        shell: pwsh
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $text = ""
+          foreach ($file in @("check.log", "test.log", "build.log")) {
+            if (Test-Path $file) { $text += "`n### $file`n" + (Get-Content $file -Raw) }
+          }
+          if ($text.Length -eq 0) { $text = "no captured output" }
+          if ($text.Length -gt 55000) { $text = $text.Substring($text.Length - 55000) }
+          $body = "CI failure output`n``````n" + $text + "`n```````n"
+          $payload = @{ body = $body } | ConvertTo-Json -Compress
+          $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+          $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/comments"
+          Invoke-RestMethod -Method Post -Uri $uri -Body $bytes -ContentType "application/json; charset=utf-8" -Headers @{ Authorization = "Bearer $env:TOKEN"; Accept = "application/vnd.github+json" }
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
