@@ -113,7 +113,11 @@ pub fn show(app: &mut DropLite, ui: &mut Ui<'_>, profile_id: &str) {
     let (_, response) = ui
         .container(Style::stack().fill())
         .children_with_response(|ui| {
-            ui.custom_area(TAG_ICON, Sizing::FILL, Sizing::FILL);
+            // 圆盘只是画上去的，不让它吃掉指针事件：这样点击、双击、右键都落在
+            // 外层容器的 response 上（custom_area 自己会截获命中，容器的
+            // clicked/double_clicked 就永远是 false）。
+            ui.custom_area(TAG_ICON, Sizing::FILL, Sizing::FILL)
+                .pointer_events_none();
         });
 
     drag_icon(app, ui, &response);
