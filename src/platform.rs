@@ -250,6 +250,34 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+// ---------------------------------------------------------------- 提示框
+
+/// 单实例冲突这类启动期提示：用系统消息框，不依赖界面已经跑起来。
+#[cfg(windows)]
+pub fn message_box(text: &str, title: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_ICONINFORMATION, MB_OK,
+    };
+
+    let text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: 两个字符串都以 \0 结尾，且在调用期间有效。
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}
+
+/// 非 Windows 平台把提示打到标准错误。
+#[cfg(not(windows))]
+pub fn message_box(text: &str, _title: &str) {
+    eprintln!("{text}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
