@@ -9,14 +9,16 @@ use crate::model::Rule;
 ///
 /// 与旧版一致：逐个 token 用 `*`（任意串）和 `?`（单个字符）匹配，不区分大小写。
 pub fn matches_pattern(pattern: &str, name: &str) -> bool {
-    if pattern.trim().is_empty() {
-        return true;
-    }
-    pattern
+    // 全是分隔符/空白也算「留空」：这类规则不该变成永远匹配不到的陷阱。
+    let tokens: Vec<&str> = pattern
         .split(';')
         .map(str::trim)
         .filter(|token| !token.is_empty())
-        .any(|token| wildcard_matches(token, name))
+        .collect();
+    if tokens.is_empty() {
+        return true;
+    }
+    tokens.iter().any(|token| wildcard_matches(token, name))
 }
 
 /// 单个通配符模式是否匹配文本（不区分大小写）。
