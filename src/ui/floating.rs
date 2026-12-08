@@ -48,6 +48,8 @@ pub struct Paint {
     pub busy: bool,
     /// 全局暂停处理。
     pub paused: bool,
+    /// 本批的处理进度 0.0–1.0；`None` 表示进度未知，仍然画旋转动画。
+    pub progress: Option<f32>,
     /// 进度环的旋转角度（弧度）。
     pub spin: f32,
 }
@@ -108,6 +110,11 @@ pub fn show(app: &mut DropLite, ui: &mut Ui<'_>, profile_id: &str) {
         hover: hovering && !app.paused,
         busy,
         paused: app.paused,
+        progress: if busy {
+            app.job_progress(profile_id)
+        } else {
+            None
+        },
         spin,
     });
 
@@ -258,6 +265,8 @@ mod menu_id {
     pub const AUTOSTART: usize = 4;
     pub const LOGS: usize = 5;
     pub const QUIT: usize = 6;
+    /// 取消正在处理的批次。
+    pub const CANCEL: usize = 7;
     /// 档案勾选项从这个编号开始，按配置顺序往下排。
     pub const PROFILE_BASE: usize = 100;
 }
@@ -275,6 +284,7 @@ fn icon_menu(app: &mut DropLite, ui: &Ui<'_>, profile_id: &str) {
     };
 
     let paused = app.paused;
+    let busy = app.busy.contains(profile_id);
     let autostart = platform::autostart_enabled();
     let profiles: Vec<(String, bool)> = (app.config.profiles.iter())
         .map(|profile| (profile.name.clone(), profile.show_icon))
@@ -309,6 +319,13 @@ fn icon_menu(app: &mut DropLite, ui: &Ui<'_>, profile_id: &str) {
         label: if paused { "继续处理" } else { "暂停处理" }.into(),
         checked: paused,
     });
+    if busy {
+        entries.push(MenuEntry::Item {
+            id: menu_id::CANCEL,
+            label: "取消这批处理".into(),
+            checked: false,
+        });
+    }
     entries.push(MenuEntry::Item {
         id: menu_id::AUTOSTART,
         label: "开机自启".into(),
@@ -338,6 +355,7 @@ fn icon_menu(app: &mut DropLite, ui: &Ui<'_>, profile_id: &str) {
         }
         menu_id::RESET => app.handle_tray(TrayEvent::ResetPositions),
         menu_id::PAUSE => app.handle_tray(TrayEvent::TogglePause),
+        menu_id::CANCEL => app.cancel_job(profile_id),
         menu_id::AUTOSTART => app.handle_tray(TrayEvent::ToggleAutostart),
         menu_id::LOGS => app.handle_tray(TrayEvent::OpenLogs),
         menu_id::QUIT => app.handle_tray(TrayEvent::Quit),
@@ -374,7 +392,7 @@ pub fn paint(frame: &mut Frame<'_>, rect: Rect, paint: &Paint) {
     frame.shadow(disc, radius, 3.0, 2.0, BLACK.alpha(0.45), None);
 
     if paint.busy {
-        spinner(frame, disc, light, dark, paint.spin, clip);
+        spinner(frame, disc, light, dark, paint.spin, paint.progress, clip);
         return;
     }
 
@@ -429,6 +447,7 @@ fn spinner(
     light: Color,
     dark: Color,
     spin: f32,
+    progress: Option<f32>,
     clip: Rect,
 ) {
     let radius = disc.w / 2.0;
@@ -444,12 +463,23 @@ fn spinner(
     frame.stroke_path(&track, StrokeStyle::new(thickness), WHITE.alpha(0.24), clip);
 
     let mut arc = Path::new();
-    arc.arc(
-        center,
-        orbit,
-        spin,
-        spin + std::f32::consts::TAU / 3.0,
-    );
+    if let Some(fraction) = progress {
+        // 知道进度就画一段固定的弧：起点在正上方，顺时针长到 fraction。
+        let start = -std::f32::consts::FRAC_PI_2;
+        if fraction >= 0.999 {
+            arc.arc(center, orbit, 0.0, std::f32::consts::TAU);
+        } else {
+            arc.arc(
+                center,
+                orbit,
+                start,
+                start + std::f32::consts::TAU * fraction,
+            );
+        }
+    } else {
+        // 进度未知（比如单个大文件）：接着转。
+        arc.arc(center, orbit, spin, spin + std::f32::consts::TAU / 3.0);
+    }
     frame.stroke_path(
         &arc,
         StrokeStyle::new(thickness).cap(LineCap::Round),

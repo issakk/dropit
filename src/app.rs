@@ -1,13 +1,14 @@
 //! 应用状态、窗口编排，以及托盘 / 后台处理 / 设置窗口之间的接线。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 
 use cpui::{App, AppControl, Frame, Rect, Ui, Waker, Window};
 
 use crate::platform::SingleInstance;
-use crate::process::{self, ProcessResult};
+use crate::process::{self, ProcessResult, Progress};
 use crate::tray::{Balloon, Tray, TrayEvent, TrayMenu};
 use crate::ui::{floating, preview, settings};
 use crate::{logging, model, platform, store};
@@ -61,6 +62,8 @@ pub struct DropLite {
     pub respawn: bool,
     /// 正在处理的档案 id。
     pub busy: HashSet<String>,
+    /// 正在处理的批次的进度与取消开关，按档案 id。
+    pub progress: HashMap<String, Arc<Progress>>,
     /// 拖着文件悬停在图标上的档案 id。
     pub hover: HashSet<String>,
     /// 已经做过首帧越界校正的窗口。
@@ -103,6 +106,7 @@ impl DropLite {
             dirty: first_run,
             respawn: false,
             busy: HashSet::new(),
+            progress: HashMap::new(),
             hover: HashSet::new(),
             placed: HashSet::new(),
             dragging: None,
@@ -158,6 +162,7 @@ impl DropLite {
     /// 一次拖放的结果：写日志 + 气泡。
     fn finish_job(&mut self, job: JobDone) {
         self.busy.remove(&job.profile);
+        self.progress.remove(&job.profile);
         let name = (self.config.profile(&job.profile))
             .map(|profile| profile.name.clone())
             .unwrap_or_else(|| job.profile.clone());
@@ -210,12 +215,20 @@ impl DropLite {
 
         logging::info(format!("drop on '{}': {} item(s)", profile.name, paths.len()));
         self.busy.insert(profile_id.to_owned());
+        let progress = Arc::new(Progress::new(paths.len()));
+        self.progress
+            .insert(profile_id.to_owned(), Arc::clone(&progress));
 
         let id = profile_id.to_owned();
         let sender = self.job_sender.clone();
         let waker = self.waker.clone();
         std::thread::spawn(move || {
-            let result = process::process(&profile, &paths, &|message| logging::info(message));
+            let result = process::process_with_progress(
+                &profile,
+                &paths,
+                &|message| logging::info(message),
+                &progress,
+            );
             let _ = sender.send(JobDone {
                 profile: id,
                 result,
@@ -224,6 +237,21 @@ impl DropLite {
                 waker.wake();
             }
         });
+    }
+
+    /// 取消某个档案正在处理的批次：当前条目处理完就停。
+    pub fn cancel_job(&mut self, profile_id: &str) {
+        if let Some(progress) = self.progress.get(profile_id) {
+            progress.cancel();
+            logging::info(format!("cancel requested: {profile_id}"));
+        }
+    }
+
+    /// 某个档案当前批次的完成比例；没在跑时为 `None`。
+    pub fn job_progress(&self, profile_id: &str) -> Option<f32> {
+        self.progress
+            .get(profile_id)
+            .map(|progress| progress.fraction())
     }
 
     /// 显示 / 隐藏某个档案的悬浮图标。

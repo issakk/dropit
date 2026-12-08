@@ -5,8 +5,11 @@
 
 use cpui::{Color, FileDialog, IconName, Options, Style, TableColumn, Ui};
 
+use std::path::Path;
+
 use crate::app::DropLite;
 use crate::model::{self, Action, Config, Conflict, Profile, Rule};
+use crate::process;
 
 /// 左栏宽度。
 const SIDEBAR_WIDTH: f32 = 212.0;
@@ -91,6 +94,8 @@ pub struct RuleDraft {
     pub index: Option<usize>,
     /// 规则内容。
     pub rule: Rule,
+    /// 试运行的输入：文件名或完整路径。
+    pub probe: String,
 }
 
 /// 档案名输入草稿。
@@ -228,6 +233,7 @@ pub fn show(app: &mut DropLite, ui: &mut Ui<'_>) {
                                 state.rule_draft = Some(RuleDraft {
                                     index: None,
                                     rule: Rule::default(),
+                                    probe: String::new(),
                                 });
                                 ui.open_dialog("rule-editor");
                             }
@@ -270,6 +276,7 @@ pub fn show(app: &mut DropLite, ui: &mut Ui<'_>) {
                                     state.rule_draft = Some(RuleDraft {
                                         index: Some(row_index),
                                         rule: rule.clone(),
+                                        probe: String::new(),
                                     });
                                     ui.open_dialog("rule-editor");
                                 }
@@ -307,6 +314,7 @@ pub fn show(app: &mut DropLite, ui: &mut Ui<'_>) {
                                             state.rule_draft = Some(RuleDraft {
                                                 index: Some(row_index),
                                                 rule: rule.clone(),
+                                                probe: String::new(),
                                             });
                                             ui.open_dialog("rule-editor");
                                         }
@@ -464,6 +472,27 @@ pub fn show(app: &mut DropLite, ui: &mut Ui<'_>) {
                     ui.field("目标已存在时").children(|ui| {
                         ui.select(&mut draft.rule.conflict, &CONFLICTS).w_fill();
                     });
+                    ui.field("试运行")
+                        .description("输入一个文件名或完整路径，看看这条规则会怎么处理它")
+                        .children(|ui| {
+                            ui.text_input(&mut draft.probe)
+                                .placeholder("例如 photo.jpg")
+                                .w_fill();
+                        });
+                    if !draft.probe.trim().is_empty() {
+                        let explained =
+                            process::explain(&draft.rule, Path::new(draft.probe.trim()));
+                        ui.text(&explained.message)
+                            .text_sm()
+                            .text_color(if explained.matched {
+                                theme.success
+                            } else {
+                                theme.warning
+                            });
+                        if let Some(location) = &explained.location {
+                            ui.text(location).text_sm().text_color(theme.muted_foreground);
+                        }
+                    }
                     ui.text(draft.rule.action.hint()).text_sm().muted();
                 });
                 ui.row().w_fill().justify_end().gap(8).children(|ui| {

@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::model::{Action, Conflict, Profile, Rule};
@@ -42,6 +42,8 @@ pub struct ProcessResult {
     pub skipped: usize,
     /// 失败。
     pub failed: usize,
+    /// 这一批被用户取消，没有全部处理完。
+    pub cancelled: bool,
     /// 失败原因。
     pub errors: Vec<String>,
     /// 本批次涉及的目标位置。
@@ -67,6 +69,9 @@ impl ProcessResult {
         add(self.skipped, "跳过");
         add(self.ignored, "已忽略");
         add(self.failed, "失败");
+        if self.cancelled {
+            parts.push("已取消".into());
+        }
 
         if parts.is_empty() {
             "没有可处理的文件".into()
@@ -95,6 +100,60 @@ impl ProcessResult {
         if !self.targets.contains(&display) {
             self.targets.push(display);
         }
+    }
+}
+
+/// 一批处理的实时进度与取消开关：工作线程更新，界面线程读取。
+#[derive(Debug)]
+pub struct Progress {
+    total: AtomicUsize,
+    done: AtomicUsize,
+    cancelled: AtomicBool,
+}
+
+impl Progress {
+    /// 以本批的条目数初始化。
+    pub fn new(total: usize) -> Progress {
+        Progress {
+            total: AtomicUsize::new(total),
+            done: AtomicUsize::new(0),
+            cancelled: AtomicBool::new(false),
+        }
+    }
+
+    /// 本批总条目数。
+    #[cfg(test)]
+    pub fn total(&self) -> usize {
+        self.total.load(Ordering::Relaxed)
+    }
+
+    /// 已经处理完的条目数。
+    #[cfg(test)]
+    pub fn done(&self) -> usize {
+        self.done.load(Ordering::Relaxed)
+    }
+
+    /// 完成比例 0.0–1.0；没有条目时为 0。
+    pub fn fraction(&self) -> f32 {
+        let total = self.total.load(Ordering::Relaxed);
+        if total == 0 {
+            return 0.0;
+        }
+        (self.done.load(Ordering::Relaxed) as f32 / total as f32).clamp(0.0, 1.0)
+    }
+
+    /// 请求取消：工作线程处理完当前条目后停下来。
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    /// 是否已经请求取消。
+    pub fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    fn tick(&self) {
+        self.done.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -144,6 +203,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// 处理一批路径；`log` 收到每条明细，用来写日志或调试。
 pub fn process(profile: &Profile, paths: &[PathBuf], log: &(dyn Fn(&str) + Sync)) -> ProcessResult {
+    process_with_progress(profile, paths, log, &Progress::new(paths.len()))
+}
+
+/// 同 [`process`]，但把进度写进 `progress`，并响应它的取消请求。
+pub fn process_with_progress(
+    profile: &Profile,
+    paths: &[PathBuf],
+    log: &(dyn Fn(&str) + Sync),
+    progress: &Progress,
+) -> ProcessResult {
     let result = Mutex::new(ProcessResult::default());
     let grouping = rules::group_by_rule(&profile.destinations, paths);
 
@@ -151,12 +220,13 @@ pub fn process(profile: &Profile, paths: &[PathBuf], log: &(dyn Fn(&str) + Sync)
         lock(&result).ignored += grouping.ignored.len();
         for path in &grouping.ignored {
             log(&format!("ignored: {}", path.display()));
+            progress.tick();
         }
     }
 
     for (rule_index, items) in &grouping.groups {
         let rule = &profile.destinations[*rule_index];
-        run_group(rule, items, &result, log);
+        run_group(rule, items, &result, log, progress);
     }
 
     result
@@ -169,11 +239,12 @@ fn run_group(
     items: &[PathBuf],
     result: &Mutex<ProcessResult>,
     log: &(dyn Fn(&str) + Sync),
+    progress: &Progress,
 ) {
     match rule.action {
         Action::Compress => {
             // 整批写同一个 ZIP，条目按顺序追加，不能并行。
-            if let Err(error) = compress_items(rule, items, result, log) {
+            if let Err(error) = compress_items(rule, items, result, log, progress) {
                 let mut guard = lock(result);
                 guard.failed += items.len();
                 guard.errors.push(format!("{}: {error}", rule.name));
@@ -181,12 +252,30 @@ fn run_group(
                 log(&format!("error in '{}': {error}", rule.name));
             }
         }
-        Action::Recycle => recycle_items(items, result, log),
+        Action::Recycle => {
+            if progress.cancelled() {
+                for item in items {
+                    record_cancelled(result, item, log);
+                    progress.tick();
+                }
+                return;
+            }
+            recycle_items(items, result, log);
+            for _ in items {
+                progress.tick();
+            }
+        }
         _ => for_each(items, &|index, item| {
-            match perform(rule, item, index, result, log) {
+            if progress.cancelled() {
+                record_cancelled(result, item, log);
+                progress.tick();
+                return;
+            }
+            match perform(rule, item, index, result, log, progress) {
                 Ok(outcome) => record_done(result, item, outcome, log),
                 Err(error) => record_item_error(result, item, error, log),
             }
+            progress.tick();
         }),
     }
 }
@@ -197,13 +286,14 @@ fn perform(
     index: usize,
     result: &Mutex<ProcessResult>,
     log: &(dyn Fn(&str) + Sync),
+    progress: &Progress,
 ) -> Result<Done, ItemError> {
     match rule.action {
         Action::Move => move_one(rule, item).map(Done::Moved),
         Action::Copy => copy_one(rule, item, result, log).map(Done::Copied),
         Action::Rename => rename_one(rule, item, index).map(Done::Renamed),
         Action::Open => open_one(item).map(|()| Done::Opened),
-        Action::Extract => extract_one(rule, item, result, log).map(|()| Done::Extracted),
+        Action::Extract => extract_one(rule, item, result, log, progress).map(|()| Done::Extracted),
         Action::Recycle | Action::Compress | Action::Ignore => Ok(Done::Nothing),
     }
 }
@@ -253,6 +343,15 @@ fn record_done(
         Done::Extracted => {}
         Done::Nothing => {}
     }
+}
+
+/// 取消后没来得及处理的条目：算作跳过，日志里留一行。
+fn record_cancelled(result: &Mutex<ProcessResult>, item: &Path, log: &(dyn Fn(&str) + Sync)) {
+    let mut guard = lock(result);
+    guard.skipped += 1;
+    guard.cancelled = true;
+    drop(guard);
+    log(&format!("cancelled: {}", item.display()));
 }
 
 fn record_item_error(
@@ -316,13 +415,15 @@ fn move_one(rule: &Rule, src: &Path) -> Result<Placed, ItemError> {
     fs::create_dir_all(&target_dir).map_err(|error| fs_error(&target_dir, error))?;
 
     let candidate = target_dir.join(rules::file_name(src));
-    let destination = resolve_conflict(&candidate, rule.conflict)?;
+    let placement = resolve_conflict(&candidate, rule.conflict)?;
+    let destination = placement.path.clone();
 
     if src.is_dir() {
         move_dir(src, &destination, rule.conflict)?;
     } else {
         move_file_with_retry(src, &destination, rule.conflict)?;
     }
+    placement.commit();
     Ok(Placed {
         dir: target_dir,
         dest: destination,
@@ -339,13 +440,15 @@ fn copy_one(
     fs::create_dir_all(&target_dir).map_err(|error| fs_error(&target_dir, error))?;
 
     let candidate = target_dir.join(rules::file_name(src));
-    let destination = resolve_conflict(&candidate, rule.conflict)?;
+    let placement = resolve_conflict(&candidate, rule.conflict)?;
+    let destination = placement.path.clone();
 
     if src.is_dir() {
         copy_dir_core(src, &destination, rule.conflict, Some(result), log)?;
     } else {
         copy_file_with_retry(src, &destination, rule.conflict)?;
     }
+    placement.commit();
     Ok(Placed {
         dir: target_dir,
         dest: destination,
@@ -369,12 +472,25 @@ fn rename_one(rule: &Rule, src: &Path, index: usize) -> Result<PathBuf, ItemErro
         .parent()
         .ok_or_else(|| ItemError::fail("无法确定所在文件夹"))?;
 
-    let destination = resolve_conflict(&parent.join(new_name), rule.conflict)?;
+    let candidate = parent.join(new_name);
+    // 模板解析成原名（或只改大小写）：不能再走一遍冲突处理，否则 AutoRename
+    // 会给它加个「(2)」变成第二个文件。
+    if same_entry(src, &candidate) {
+        if src == candidate.as_path() {
+            return Err(ItemError::skip("名称未变化"));
+        }
+        fs::rename(src, &candidate).map_err(|error| fs_error(src, error))?;
+        return Ok(candidate);
+    }
+
+    let placement = resolve_conflict(&candidate, rule.conflict)?;
+    let destination = placement.path.clone();
     if src.is_dir() {
         move_dir(src, &destination, rule.conflict)?;
     } else {
         move_file_with_retry(src, &destination, rule.conflict)?;
     }
+    placement.commit();
     Ok(destination)
 }
 
@@ -421,6 +537,7 @@ fn extract_one(
     item: &Path,
     result: &Mutex<ProcessResult>,
     log: &(dyn Fn(&str) + Sync),
+    progress: &Progress,
 ) -> Result<(), ItemError> {
     if !item.is_file() {
         return Err(ItemError::skip("压缩包不存在"));
@@ -437,7 +554,8 @@ fn extract_one(
     } else {
         resolve_target(raw, item)
     };
-    let base = resolve_conflict(&base, rule.conflict)?;
+    let placement = resolve_conflict(&base, rule.conflict)?;
+    let base = placement.path.clone();
     fs::create_dir_all(&base).map_err(|error| fs_error(&base, error))?;
 
     // 解压目录已经建好，可以拿规范化后的绝对路径做越界判断。
@@ -449,6 +567,10 @@ fn extract_one(
     let mut extracted = 0usize;
 
     for index in 0..archive.len() {
+        if progress.cancelled() {
+            lock(result).cancelled = true;
+            break;
+        }
         let mut entry = archive
             .by_index(index)
             .map_err(|error| ItemError::fail(error.to_string()))?;
@@ -496,6 +618,12 @@ fn extract_one(
     let mut guard = lock(result);
     guard.extracted += extracted;
     guard.note_target(&base);
+    drop(guard);
+
+    // 中途被取消就留着挪开的旧文件夹：宁可留下备份目录，也不删用户的原始数据。
+    if !progress.cancelled() {
+        placement.commit();
+    }
     Ok(())
 }
 
@@ -537,6 +665,7 @@ fn compress_items(
     items: &[PathBuf],
     result: &Mutex<ProcessResult>,
     log: &(dyn Fn(&str) + Sync),
+    progress: &Progress,
 ) -> Result<(), String> {
     let raw = rule.target_path.trim();
     let target_dir = if raw.is_empty() {
@@ -568,6 +697,11 @@ fn compress_items(
     let mut pending: Vec<PendingEntry> = Vec::new();
     let mut packed = 0usize;
     for item in items {
+        if progress.cancelled() {
+            record_cancelled(result, item, log);
+            progress.tick();
+            continue;
+        }
         if item.is_file() {
             pending.push(PendingEntry {
                 name: rules::file_name(item),
@@ -591,6 +725,11 @@ fn compress_items(
         } else {
             lock(result).skipped += 1;
         }
+    }
+
+    // 取消后不再写包：已排队的条目留着下次再压。
+    if progress.cancelled() {
+        return Ok(());
     }
 
     // 旧包里的条目名，用来决定覆盖 / 跳过 / 改名。
@@ -776,25 +915,115 @@ fn join_relative(base: Option<&Path>, relative: &Path) -> PathBuf {
     }
 }
 
+/// 冲突处理的结果：最终落点，以及覆盖时被挪开的旧目标。
+struct Placement {
+    /// 真正要写入的路径。
+    path: PathBuf,
+    /// 覆盖时挪到一边的旧目标。
+    replaced: Option<Replaced>,
+}
+
+impl Placement {
+    /// 新内容已经写好，可以删掉旧目标了。
+    fn commit(self) {
+        if let Some(replaced) = self.replaced {
+            replaced.commit();
+        }
+    }
+}
+
+/// 覆盖策略下被挪开的旧目标：写入成功前一直留着，写入失败就挪回原位。
+struct Replaced {
+    original: PathBuf,
+    aside: PathBuf,
+    committed: bool,
+}
+
+impl Replaced {
+    /// 把 `path` 改名到同目录下的临时名，给新内容让位。
+    fn set_aside(path: &Path) -> Result<Replaced, ItemError> {
+        let aside = first_available(&replacement_name(path));
+        fs::rename(path, &aside).map_err(|error| fs_error(path, error))?;
+        Ok(Replaced {
+            original: path.to_path_buf(),
+            aside,
+            committed: false,
+        })
+    }
+
+    /// 新内容已经落盘，删掉旧目标。
+    fn commit(mut self) {
+        self.committed = true;
+        remove_any(&self.aside);
+    }
+}
+
+impl Drop for Replaced {
+    fn drop(&mut self) {
+        // 没走到 commit：说明写入失败了，尽量把旧目标挪回去。
+        if !self.committed {
+            let _ = fs::rename(&self.aside, &self.original);
+        }
+    }
+}
+
+/// 旧目标的临时名：`photo.droplite-old.jpg`。
+fn replacement_name(path: &Path) -> PathBuf {
+    let directory = path.parent().unwrap_or_else(|| Path::new(""));
+    let name = rules::file_name(path);
+    let (stem, extension) = rules::split_extension(&name);
+    directory.join(format!("{stem}.droplite-old{extension}"))
+}
+
+/// 删文件或整棵目录树，失败就算了（清理旧目标不该拖垮整批）。
+fn remove_any(path: &Path) {
+    if path.is_dir() {
+        let _ = fs::remove_dir_all(path);
+    } else {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// 两个路径是不是同一条目（Windows 上文件名大小写不敏感）。
+fn same_entry(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+
 /// 按策略处理同名目标：换名、覆盖或跳过。
-fn resolve_conflict(path: &Path, policy: Conflict) -> Result<PathBuf, ItemError> {
-    let file_exists = path.is_file();
-    let directory_exists = path.is_dir();
-    if !file_exists && !directory_exists {
-        return Ok(path.to_path_buf());
+///
+/// 覆盖不再先删目标：先把旧目标挪到一边，新内容写好之后才真删；
+/// 中途失败（文件被占、权限不足、跨卷复制中断）会自动把旧目标挪回来。
+fn resolve_conflict(path: &Path, policy: Conflict) -> Result<Placement, ItemError> {
+    if !path.exists() {
+        return Ok(Placement {
+            path: path.to_path_buf(),
+            replaced: None,
+        });
     }
 
     match policy {
-        Conflict::Overwrite => {
-            if directory_exists && !file_exists {
-                fs::remove_dir_all(path).map_err(|error| fs_error(path, error))?;
-            } else {
-                fs::remove_file(path).map_err(|error| fs_error(path, error))?;
-            }
-            Ok(path.to_path_buf())
-        }
+        Conflict::Overwrite => Ok(Placement {
+            path: path.to_path_buf(),
+            replaced: Some(Replaced::set_aside(path)?),
+        }),
         Conflict::Skip => Err(ItemError::skip(format!("已存在：{}", path.display()))),
-        Conflict::AutoRename => Ok(next_available(path)),
+        Conflict::AutoRename => Ok(Placement {
+            path: next_available(path),
+            replaced: None,
+        }),
+    }
+}
+
+/// 优先用这个名字，被占用了再 `name (2)` 往下找。
+fn first_available(path: &Path) -> PathBuf {
+    if path.exists() {
+        next_available(path)
+    } else {
+        path.to_path_buf()
     }
 }
 
@@ -931,7 +1160,11 @@ fn copy_dir_core(
     let failures: Mutex<Vec<ItemError>> = Mutex::new(Vec::new());
     for_each(&files, &|_, file| {
         let outcome = resolve_conflict(&destination.join(rules::file_name(file)), policy)
-            .and_then(|target| copy_file_with_retry(file, &target, policy));
+            .and_then(|placement| {
+                copy_file_with_retry(file, &placement.path, policy)?;
+                placement.commit();
+                Ok(())
+            });
         if let Err(error) = outcome {
             match result {
                 Some(result) => record_item_error(result, file, error, log),
@@ -968,6 +1201,190 @@ fn fs_error(path: &Path, error: io::Error) -> ItemError {
 
 fn fs_error_message(path: &Path, error: io::Error) -> String {
     format!("{}: {error}", path.display())
+}
+
+// ---------------------------------------------------------------- 试运行
+
+/// 规则试运行的结果：设置窗口的「试运行」用它说明这条规则会怎么处理某个文件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Explanation {
+    /// 文件掩码是否命中这个文件名。
+    pub matched: bool,
+    /// 一句话结论。
+    pub message: String,
+    /// 会落到哪里；不需要落点时为 `None`。
+    pub location: Option<String>,
+}
+
+/// 试运行：给定文件名或完整路径，说明规则会怎么处理它。
+///
+/// 只读目标是否存在，不创建、不删除任何东西。
+pub fn explain(rule: &Rule, item: &Path) -> Explanation {
+    let name = rules::file_name(item);
+
+    if !rules::matches_pattern(&rule.pattern, &name) {
+        let shown = if name.is_empty() {
+            "这个文件名".to_owned()
+        } else {
+            name.clone()
+        };
+        return Explanation {
+            matched: false,
+            message: format!("不命中：{shown} 不匹配掩码「{}」", rule.pattern_label()),
+            location: None,
+        };
+    }
+
+    match rule.action {
+        Action::Move | Action::Copy => {
+            if rule.target_path.trim().is_empty() {
+                return Explanation {
+                    matched: true,
+                    message: "命中，但没设目标文件夹，处理时会失败".into(),
+                    location: None,
+                };
+            }
+            let dir = resolve_target(&rule.target_path, item);
+            let destination = dir.join(&name);
+            let note = conflict_note(rule, &destination);
+            Explanation {
+                matched: true,
+                message: format!(
+                    "命中：会{}{note}",
+                    if rule.action == Action::Move {
+                        "移动"
+                    } else {
+                        "复制"
+                    }
+                ),
+                location: Some(format!(
+                    "{}{}",
+                    destination.display(),
+                    relative_note(&rule.target_path)
+                )),
+            }
+        }
+        Action::Compress => {
+            let raw = rule.target_path.trim();
+            let dir = if raw.is_empty() {
+                item.parent().map(Path::to_path_buf).unwrap_or_default()
+            } else {
+                resolve_target(raw, item)
+            };
+            let zip_name = {
+                let raw = rule.zip_name.trim();
+                let template = if raw.is_empty() {
+                    "Archive {date:yyyy-MM-dd}"
+                } else {
+                    raw
+                };
+                let name = rules::resolve(template, None, None, 0);
+                if name.to_lowercase().ends_with(".zip") {
+                    name
+                } else {
+                    format!("{name}.zip")
+                }
+            };
+            Explanation {
+                matched: true,
+                message: "命中：会追加进压缩包".into(),
+                location: Some(format!(
+                    "{}{}",
+                    dir.join(zip_name).display(),
+                    if raw.is_empty() {
+                        "（源文件所在文件夹）"
+                    } else {
+                        relative_note(&rule.target_path)
+                    }
+                )),
+            }
+        }
+        Action::Extract => {
+            let raw = rule.target_path.trim();
+            let base = if raw.is_empty() {
+                let (stem, _) = rules::split_extension(&name);
+                item.parent().map(|parent| parent.join(stem)).unwrap_or_default()
+            } else {
+                resolve_target(raw, item)
+            };
+            Explanation {
+                matched: true,
+                message: "命中：会解压到这个文件夹".into(),
+                location: Some(format!(
+                    "{}{}",
+                    base.display(),
+                    if raw.is_empty() {
+                        "（压缩包旁的默认文件夹）"
+                    } else {
+                        relative_note(&rule.target_path)
+                    }
+                )),
+            }
+        }
+        Action::Rename => {
+            let template = {
+                let raw = rule.target_path.trim();
+                if raw.is_empty() {
+                    "{name} (renamed){ext}".to_owned()
+                } else {
+                    raw.to_owned()
+                }
+            };
+            let (stem, extension) = rules::split_extension(&name);
+            let new_name = rules::resolve(&template, Some(stem), Some(extension), 0);
+            let parent = item.parent().map(Path::to_path_buf).unwrap_or_default();
+            let destination = parent.join(new_name);
+            let note = if same_entry(item, &destination) {
+                "（名称没变，会跳过）".to_owned()
+            } else {
+                conflict_note(rule, &destination)
+            };
+            Explanation {
+                matched: true,
+                message: format!("命中：会重命名{note}"),
+                location: Some(destination.display().to_string()),
+            }
+        }
+        Action::Recycle => Explanation {
+            matched: true,
+            message: "命中：会移入回收站（可还原）".into(),
+            location: None,
+        },
+        Action::Open => Explanation {
+            matched: true,
+            message: "命中：会用默认程序打开".into(),
+            location: None,
+        },
+        Action::Ignore => Explanation {
+            matched: true,
+            message: "命中：会忽略，不做任何处理".into(),
+            location: None,
+        },
+    }
+}
+
+/// 目标已存在时按策略给一句提示。
+fn conflict_note(rule: &Rule, path: &Path) -> String {
+    if !path.exists() {
+        return String::new();
+    }
+    match rule.conflict {
+        Conflict::AutoRename => format!(
+            "（已存在，会改名成 {}）",
+            rules::file_name(&next_available(path))
+        ),
+        Conflict::Overwrite => "（已存在，会覆盖）".to_owned(),
+        Conflict::Skip => "（已存在，会跳过）".to_owned(),
+    }
+}
+
+/// 目标写的是相对路径时补一句，免得看到相对路径以为算错了。
+fn relative_note(raw: &str) -> &'static str {
+    if PathBuf::from(rules::expand_env(raw.trim())).is_absolute() {
+        ""
+    } else {
+        "（相对拖入文件所在文件夹）"
+    }
 }
 
 #[cfg(test)]
@@ -1299,5 +1716,113 @@ mod tests {
         assert!(source.exists());
 
         let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn renaming_to_the_same_name_skips_instead_of_duplicating() {
+        let directory = scratch("rename-same");
+        let source = directory.join("a.txt");
+        fs::write(&source, b"x").unwrap();
+
+        let rule = Rule {
+            action: Action::Rename,
+            target_path: "{name}{ext}".into(),
+            ..Rule::default()
+        };
+        let result = process(&profile_with(rule), &[source.clone()], &quiet);
+
+        assert_eq!(result.renamed, 0);
+        assert_eq!(result.skipped, 1);
+        assert_eq!(fs::read(&source).unwrap(), b"x");
+        assert!(!directory.join("a (2).txt").exists());
+
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn overwrite_replaces_the_old_file_and_cleans_up() {
+        let directory = scratch("overwrite-ok");
+        let source = directory.join("a.txt");
+        let target = directory.join("target");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(&source, b"new").unwrap();
+        fs::write(target.join("a.txt"), b"old").unwrap();
+
+        let rule = Rule {
+            action: Action::Copy,
+            target_path: target.display().to_string(),
+            conflict: Conflict::Overwrite,
+            ..Rule::default()
+        };
+        let result = process(&profile_with(rule), &[source], &quiet);
+
+        assert_eq!(result.copied, 1);
+        assert_eq!(fs::read(target.join("a.txt")).unwrap(), b"new");
+        assert!(!target.join("a.droplite-old.txt").exists());
+
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn failed_overwrite_puts_the_old_file_back() {
+        let directory = scratch("overwrite-fail");
+        let target = directory.join("target");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("a.txt"), b"old").unwrap();
+
+        // 源文件不存在：复制会失败，旧目标必须原样还在。
+        let rule = Rule {
+            action: Action::Copy,
+            target_path: target.display().to_string(),
+            conflict: Conflict::Overwrite,
+            ..Rule::default()
+        };
+        let source = directory.join("a.txt");
+        let result = process(&profile_with(rule), &[source], &quiet);
+
+        assert_eq!(result.failed, 1);
+        assert_eq!(fs::read(target.join("a.txt")).unwrap(), b"old");
+        assert!(!target.join("a.droplite-old.txt").exists());
+
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn explain_reports_mask_destination_and_conflicts() {
+        let rule = Rule {
+            action: Action::Move,
+            pattern: "*.jpg".into(),
+            target_path: "pics".into(),
+            ..Rule::default()
+        };
+        let hit = explain(&rule, Path::new("photo.jpg"));
+        assert!(hit.matched);
+        assert!(hit.location.unwrap().ends_with("photo.jpg"));
+
+        let miss = explain(&rule, Path::new("notes.txt"));
+        assert!(!miss.matched);
+        assert!(miss.message.contains("不命中"));
+
+        let rename = Rule {
+            action: Action::Rename,
+            target_path: "{name}{ext}".into(),
+            ..Rule::default()
+        };
+        let unchanged = explain(&rename, Path::new("a.txt"));
+        assert!(unchanged.message.contains("跳过"));
+    }
+
+    #[test]
+    fn progress_tracks_done_and_cancellation() {
+        let progress = Progress::new(4);
+        assert_eq!(progress.total(), 4);
+        assert_eq!(progress.fraction(), 0.0);
+        progress.tick();
+        progress.tick();
+        assert_eq!(progress.done(), 2);
+        assert!((progress.fraction() - 0.5).abs() < f32::EPSILON);
+        assert!(!progress.cancelled());
+        progress.cancel();
+        assert!(progress.cancelled());
     }
 }
