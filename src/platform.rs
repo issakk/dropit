@@ -278,6 +278,47 @@ pub fn message_box(text: &str, _title: &str) {
     eprintln!("{text}");
 }
 
+// ---------------------------------------------------------------- 拖动辅助
+
+/// 屏幕上的鼠标位置（物理像素），拖动悬浮图标时用。
+///
+/// 拖动靠轮询这个：鼠标一旦滑出几十像素的小窗，窗口内的移动事件就没了，
+/// 事件驱动地跟鼠标会「卡住不动」。
+#[cfg(windows)]
+pub fn cursor_position() -> Option<(f32, f32)> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    // SAFETY: `point` 是可写的局部变量，调用只写它。
+    unsafe {
+        let mut point = POINT { x: 0, y: 0 };
+        (GetCursorPos(&mut point) != 0).then(|| (point.x as f32, point.y as f32))
+    }
+}
+
+/// 非 Windows 平台没有全局鼠标位置。
+#[cfg(not(windows))]
+pub fn cursor_position() -> Option<(f32, f32)> {
+    None
+}
+
+/// 左键是否还按着。
+///
+/// 拖动时没做鼠标捕获，松手消息可能落在别的窗口上，所以直接问按键状态。
+#[cfg(windows)]
+pub fn primary_button_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+
+    // SAFETY: 只有整数参数，不涉及指针。最高位为 1 表示此刻按着。
+    unsafe { GetAsyncKeyState(VK_LBUTTON as i32) < 0 }
+}
+
+/// 非 Windows 平台没有全局按键状态。
+#[cfg(not(windows))]
+pub fn primary_button_down() -> bool {
+    false
+}
+
 // ---------------------------------------------------------------- 右键菜单
 
 /// 系统右键菜单里的一项。

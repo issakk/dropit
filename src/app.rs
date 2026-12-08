@@ -36,6 +36,19 @@ struct JobDone {
     result: ProcessResult,
 }
 
+/// 一次正在进行的图标拖动。
+#[derive(Debug, Clone, Copy)]
+pub struct Drag {
+    /// 按下时的鼠标位置（屏幕物理像素）。
+    pub cursor: (f32, f32),
+    /// 按下时窗口左上角（逻辑像素）。
+    pub window: (f32, f32),
+    /// 按下时的缩放比例（物理 / 逻辑）。
+    pub scale: f32,
+    /// 指针已经开出阈值，可以真的跟着动了。
+    pub active: bool,
+}
+
 /// 应用本身。
 pub struct DropLite {
     /// 当前配置。
@@ -52,8 +65,8 @@ pub struct DropLite {
     pub hover: HashSet<String>,
     /// 已经做过首帧越界校正的窗口。
     pub placed: HashSet<String>,
-    /// 按住图标、可能开始拖动的起点（屏幕坐标）。
-    pub dragging: Option<(f32, f32)>,
+    /// 按住图标、可能开始拖动的起点。
+    pub dragging: Option<Drag>,
     /// 这一帧要画的圆盘状态。
     pub paint: Option<floating::Paint>,
     /// 设置窗口的状态。

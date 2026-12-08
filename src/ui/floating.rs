@@ -10,7 +10,7 @@ use cpui::{
     StrokeStyle, Style, Ui,
 };
 
-use crate::app::{DropLite, TAG_ICON};
+use crate::app::{Drag, DropLite, TAG_ICON};
 use crate::platform::{self, MenuEntry};
 use crate::{logging, model};
 
@@ -33,6 +33,9 @@ const INSET: f32 = 0.06;
 
 /// 指针移动超过这么多逻辑像素才算拖动，避免单击 / 双击时窗口跑掉。
 const DRAG_SLOP: f32 = 4.0;
+
+/// 拖动时每帧的间隔：拖动靠轮询屏幕鼠标，帧不能停。
+const DRAG_FRAME: Duration = Duration::from_millis(16);
 
 /// 这一帧要画的圆盘。
 pub struct Paint {
@@ -127,6 +130,10 @@ pub fn show(app: &mut DropLite, ui: &mut Ui<'_>, profile_id: &str) {
 
 /// 把窗口的实际位置写回配置：拖动结束后靠它落盘。
 fn sync_position(app: &mut DropLite, ui: &mut Ui<'_>, profile_id: &str) {
+    // 拖动过程中每帧都在改位置，先不管，松手后一次写回。
+    if app.dragging.is_some() {
+        return;
+    }
     let Some((x, y)) = ui.window_position() else {
         return;
     };
@@ -181,34 +188,60 @@ fn place_first_frame(app: &mut DropLite, ui: &mut Ui<'_>, profile: &model::Profi
     true
 }
 
-/// 按住图标拖动：先看指针真的移动了，再把拖动交给系统。
+/// 按住图标拖动窗口，松手后新位置由 [`sync_position`] 写回配置。
 ///
-/// 自己用 `set_window_position` 跟鼠标在 56 像素的小窗上很容易丢事件（鼠标滑出窗口就没动静），
-/// 看起来就是「拖一下卡一下」；交给系统拖动后由它捕获鼠标，位置也由它管，松手后
-/// [`sync_position`] 把新位置写回配置。
+/// 不用系统的模态拖动（`ui.drag_window`）：那会开一个 Windows 自己的移动循环，
+/// 关掉「拖动时显示窗口内容」的机器上它只画一个反色线框、窗口本身不动；
+/// 这里自己轮询屏幕鼠标位置来跟，帧一帧地跟，快拖也不会丢事件。
 fn drag_icon(app: &mut DropLite, ui: &mut Ui<'_>, response: &Response) {
-    let pointer = ui.input().pointer;
-    let down = ui.input().down;
+    if let Some(mut drag) = app.dragging {
+        // 拖动期间续帧：靠鼠标事件驱动会断，得自己每帧看一眼。
+        ui.request_repaint_after(DRAG_FRAME);
 
-    if !down {
-        app.dragging = None;
+        let Some(cursor) = platform::cursor_position() else {
+            app.dragging = None;
+            return;
+        };
+        if !platform::primary_button_down() {
+            // 松手：位置已经写进窗口，下一帧由 `sync_position` 落盘。
+            app.dragging = None;
+            return;
+        }
+
+        // 跨屏换了缩放就从当前位置重新起算，免得跳一下。
+        let scale = ui.scale_factor().max(0.01);
+        if (drag.scale - scale).abs() > 0.001 {
+            drag = Drag {
+                cursor,
+                window: ui.window_position().unwrap_or(drag.window),
+                scale,
+                ..drag
+            };
+        }
+
+        let dx = (cursor.0 - drag.cursor.0) / scale;
+        let dy = (cursor.1 - drag.cursor.1) / scale;
+        if !drag.active && dx * dx + dy * dy >= DRAG_SLOP * DRAG_SLOP {
+            drag.active = true;
+        }
+        if drag.active {
+            ui.set_window_position(drag.window.0 + dx, drag.window.1 + dy);
+        }
+        app.dragging = Some(drag);
         return;
     }
-    let (Some(pointer), Some(position)) = (pointer, ui.window_position()) else {
-        return;
-    };
-    let screen = (position.0 + pointer.0, position.1 + pointer.1);
 
-    if let Some(start) = app.dragging {
-        let (dx, dy) = (screen.0 - start.0, screen.1 - start.1);
-        if dx * dx + dy * dy >= DRAG_SLOP * DRAG_SLOP {
-            app.dragging = None;
-            ui.drag_window();
-            // 系统拖完回来补一帧，好把新位置记住。
-            ui.request_repaint();
-        }
-    } else if response.pressed() {
-        app.dragging = Some(screen);
+    if response.pressed() {
+        let (Some(cursor), Some(window)) = (platform::cursor_position(), ui.window_position()) else {
+            return;
+        };
+        app.dragging = Some(Drag {
+            cursor,
+            window,
+            scale: ui.scale_factor().max(0.01),
+            active: false,
+        });
+        ui.request_repaint_after(DRAG_FRAME);
     }
 }
 
