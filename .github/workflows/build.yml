@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'feat/**' ]
     tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
@@ -17,33 +17,38 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup .NET 9
-        uses: actions/setup-dotnet@v4
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
-          dotnet-version: 9.0.x
+          components: clippy
 
-      - name: Publish single-file exe
-        shell: pwsh
-        run: |
-          $dotnetArgs = @('publish', 'src/DropLite/DropLite.csproj', '-c', 'Release', '-o', 'publish')
-          # Tag pushes (v1.2.3) stamp the exe version; branch builds keep the csproj default.
-          if ($env:GITHUB_REF_NAME -like 'v*') {
-            $dotnetArgs += '/p:Version=' + $env:GITHUB_REF_NAME.Substring(1)
-          }
-          & dotnet @dotnetArgs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Type check
+        run: cargo check --all-targets
+
+      - name: Unit tests
+        run: cargo test
+
+      - name: Clippy (advisory)
+        continue-on-error: true
+        run: cargo clippy --all-targets -- -W clippy::all
+
+      - name: Build release exe
+        run: cargo build --release
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: DropLite-win-x64-${{ github.run_number }}
-          path: publish/DropLite.exe
+          path: target/release/DropLite.exe
           if-no-files-found: error
 
       - name: Package release zip
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
-        run: Compress-Archive -Path publish/DropLite.exe -DestinationPath DropLite-win-x64.zip -Force
+        run: Compress-Archive -Path target/release/DropLite.exe -DestinationPath DropLite-win-x64.zip -Force
 
       - name: Create GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
