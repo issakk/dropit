@@ -72,6 +72,8 @@ pub struct DropLite {
     pub want_settings: bool,
     /// 请求退出。
     pub want_quit: bool,
+    /// 最近一次已知的显示器工作区（用来放置和重置图标）。
+    pub work_area: Option<Rect>,
     /// 事件循环的唤醒器，后台线程用它请求重绘。
     pub waker: Option<Waker>,
     /// 托盘菜单需要刷新。
@@ -105,6 +107,7 @@ impl DropLite {
             settings: settings::Settings::default(),
             want_settings: first_run,
             want_quit: false,
+            work_area: None,
             waker: None,
             tray: None,
             tray_dirty: true,
@@ -219,10 +222,13 @@ impl DropLite {
 
     /// 把所有图标拉回主屏右上角。
     fn reset_positions(&mut self) {
-        let size = self.config.icon_size();
+        let area = self
+            .work_area
+            .unwrap_or_else(|| Rect::new(0.0, 0.0, 1920.0, 1080.0));
+        let size = self.config.icon_size() as f32;
         for (index, profile) in self.config.profiles.iter_mut().enumerate() {
-            profile.x = 1824 - index as i32 * (size + 12);
-            profile.y = 80;
+            profile.x = (area.right() - size - 40.0 - index as f32 * (size + 12.0)) as i32;
+            profile.y = (area.y + 80.0) as i32;
         }
         self.placed.clear();
         self.respawn = true;

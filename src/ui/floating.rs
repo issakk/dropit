@@ -149,6 +149,9 @@ fn place_first_frame(app: &mut DropLite, ui: &mut Ui<'_>, profile: &model::Profi
         }
     };
 
+    // 记下来，供托盘「重置图标位置」使用。
+    app.work_area = Some(work);
+
     let x = (profile.x as f32).clamp(work.x, (work.right() - size).max(work.x));
     let y = (profile.y as f32).clamp(work.y, (work.bottom() - size).max(work.y));
     if (x - profile.x as f32).abs() < 1.0 && (y - profile.y as f32).abs() < 1.0 {
