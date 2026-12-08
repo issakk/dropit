@@ -245,7 +245,8 @@ pub struct Rule {
     pub action: Action,
     /// 分号分隔的通配符，例如 `*.jpg;*.png`；留空匹配一切。
     pub pattern: String,
-    /// 目标文件夹；动作为「重命名」时是命名模板。支持 `%VAR%` 环境变量。
+    /// 目标文件夹；动作为「重命名」时是命名模板。支持 `%VAR%` 环境变量，
+    /// 也支持相对路径——相对拖入项所在文件夹，例如 `picture`。
     pub target_path: String,
     /// 动作为「压缩」时的 ZIP 文件名模板。
     pub zip_name: String,

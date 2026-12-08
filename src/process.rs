@@ -291,7 +291,7 @@ fn for_each(items: &[PathBuf], each: &(dyn Fn(usize, &Path) + Sync)) {
 // ---------------------------------------------------------------- 动作
 
 fn move_one(rule: &Rule, src: &Path) -> Result<String, ItemError> {
-    let target_dir = required_target(rule)?;
+    let target_dir = required_target(rule, src)?;
     fs::create_dir_all(&target_dir).map_err(|error| fs_error(&target_dir, error))?;
 
     let candidate = target_dir.join(rules::file_name(src));
@@ -311,7 +311,7 @@ fn copy_one(
     result: &Mutex<ProcessResult>,
     log: &(dyn Fn(&str) + Sync),
 ) -> Result<String, ItemError> {
-    let target_dir = required_target(rule)?;
+    let target_dir = required_target(rule, src)?;
     fs::create_dir_all(&target_dir).map_err(|error| fs_error(&target_dir, error))?;
 
     let candidate = target_dir.join(rules::file_name(src));
@@ -407,7 +407,7 @@ fn extract_one(
         let (stem, _) = rules::split_extension(&name);
         parent.join(stem)
     } else {
-        PathBuf::from(rules::expand_env(raw))
+        resolve_target(raw, item)
     };
     let base = resolve_conflict(&base, rule.conflict)?;
     fs::create_dir_all(&base).map_err(|error| fs_error(&base, error))?;
@@ -512,7 +512,7 @@ fn compress_items(
             .find_map(|item| item.parent().map(Path::to_path_buf))
             .ok_or_else(|| "无法确定目标文件夹".to_owned())?
     } else {
-        PathBuf::from(rules::expand_env(raw))
+        batch_target(raw, items)?
     };
     fs::create_dir_all(&target_dir).map_err(|error| fs_error_message(&target_dir, error))?;
 
@@ -694,12 +694,53 @@ fn walk_files(root: &Path) -> Vec<PathBuf> {
 
 // ---------------------------------------------------------------- 冲突与复制
 
-fn required_target(rule: &Rule) -> Result<PathBuf, ItemError> {
+fn required_target(rule: &Rule, src: &Path) -> Result<PathBuf, ItemError> {
     let raw = rule.target_path.trim();
     if raw.is_empty() {
         return Err(ItemError::fail("未设置目标文件夹"));
     }
-    Ok(PathBuf::from(rules::expand_env(raw)))
+    Ok(resolve_target(raw, src))
+}
+
+/// 解析目标文件夹：绝对路径原样使用，相对路径以 `src` 所在文件夹为基准。
+///
+/// 例如目标写 `picture`、拖入 `D:\123\aaa.jpg`，落点是 `D:\123\picture`；
+/// `..\归档` 这类写法同样按源文件夹推算。
+fn resolve_target(raw: &str, src: &Path) -> PathBuf {
+    let expanded = PathBuf::from(rules::expand_env(raw.trim()));
+    if expanded.is_absolute() {
+        return expanded;
+    }
+    join_relative(src.parent(), &expanded)
+}
+
+/// 压缩是整批写同一个 ZIP，相对目标只能落在同一个基准文件夹里。
+fn batch_target(raw: &str, items: &[PathBuf]) -> Result<PathBuf, String> {
+    let expanded = PathBuf::from(rules::expand_env(raw.trim()));
+    if expanded.is_absolute() {
+        return Ok(expanded);
+    }
+
+    let mut base: Option<&Path> = None;
+    for parent in items.iter().filter_map(|item| item.parent()) {
+        match base {
+            Some(known) if known != parent => {
+                return Err("相对路径目标要求整批文件来自同一个文件夹".to_owned());
+            }
+            Some(_) => {}
+            None => base = Some(parent),
+        }
+    }
+
+    Ok(join_relative(base, &expanded))
+}
+
+/// 相对路径拼到基准文件夹上；拿不到基准时保持原样（即相对当前工作目录）。
+fn join_relative(base: Option<&Path>, relative: &Path) -> PathBuf {
+    match base {
+        Some(base) if !base.as_os_str().is_empty() => normalize(&base.join(relative)),
+        _ => relative.to_path_buf(),
+    }
 }
 
 /// 按策略处理同名目标：换名、覆盖或跳过。
@@ -1105,6 +1146,106 @@ mod tests {
         assert!(!directory.join("escaped.txt").exists());
 
         let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn relative_target_lands_next_to_the_source() {
+        let root = scratch("relative");
+        let source_dir = root.join("123");
+        fs::create_dir_all(&source_dir).unwrap();
+        let source = source_dir.join("aaa.jpg");
+        fs::write(&source, b"pixels").unwrap();
+
+        let rule = Rule {
+            action: Action::Move,
+            target_path: "picture".into(),
+            ..Rule::default()
+        };
+        let result = process(&profile_with(rule), &[source.clone()], &quiet);
+
+        assert_eq!(result.moved, 1);
+        assert_eq!(
+            fs::read(source_dir.join("picture").join("aaa.jpg")).unwrap(),
+            b"pixels"
+        );
+        assert!(!source.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn relative_target_can_step_out_of_the_source_folder() {
+        let root = scratch("relative-up");
+        let source_dir = root.join("drop");
+        fs::create_dir_all(&source_dir).unwrap();
+        let source = source_dir.join("note.txt");
+        fs::write(&source, b"text").unwrap();
+
+        let rule = Rule {
+            action: Action::Copy,
+            target_path: format!("..{}archive", std::path::MAIN_SEPARATOR),
+            ..Rule::default()
+        };
+        let result = process(&profile_with(rule), &[source.clone()], &quiet);
+
+        assert_eq!(result.copied, 1);
+        assert!(source.exists(), "复制要保留原件");
+        assert_eq!(
+            fs::read(root.join("archive").join("note.txt")).unwrap(),
+            b"text"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn relative_compress_target_lands_beside_the_files() {
+        let root = scratch("relative-compress");
+        let source_dir = root.join("123");
+        fs::create_dir_all(&source_dir).unwrap();
+        let source = source_dir.join("a.txt");
+        fs::write(&source, b"one").unwrap();
+
+        let rule = Rule {
+            action: Action::Compress,
+            target_path: "zip".into(),
+            zip_name: "Bundle".into(),
+            ..Rule::default()
+        };
+        let result = process(&profile_with(rule), &[source], &quiet);
+
+        assert_eq!(result.compressed, 1);
+        assert!(source_dir.join("zip").join("Bundle.zip").is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn relative_compress_target_rejects_mixed_folders() {
+        let root = scratch("relative-mixed");
+        let left = root.join("left");
+        let right = root.join("right");
+        fs::create_dir_all(&left).unwrap();
+        fs::create_dir_all(&right).unwrap();
+        let first = left.join("a.txt");
+        let second = right.join("b.txt");
+        fs::write(&first, b"1").unwrap();
+        fs::write(&second, b"2").unwrap();
+
+        let rule = Rule {
+            action: Action::Compress,
+            target_path: "zip".into(),
+            ..Rule::default()
+        };
+        let result = process(&profile_with(rule), &[first, second], &quiet);
+
+        assert_eq!(result.failed, 2);
+        assert!(result
+            .errors
+            .iter()
+            .any(|error| error.contains("同一个文件夹")));
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -429,6 +429,12 @@ pub fn show(app: &mut DropLite, ui: &mut Ui<'_>) {
             };
             let _ = ui.dialog("rule-editor").title(title).children(|ui| {
                 ui.form().children(|ui| {
+                    // 「重命名」时这个字段是模板，其余的才是文件夹。
+                    let target_hint = if draft.rule.action == Action::Rename {
+                        "重命名模板，例如 {name}_done{ext}"
+                    } else {
+                        "绝对路径；也可相对拖入文件所在文件夹，例如 picture 或 ..\\归档"
+                    };
                     ui.field("名称").children(|ui| {
                         ui.text_input(&mut draft.rule.name).w_fill();
                     });
@@ -440,14 +446,16 @@ pub fn show(app: &mut DropLite, ui: &mut Ui<'_>) {
                         .children(|ui| {
                             ui.text_input(&mut draft.rule.pattern).w_fill();
                         });
-                    ui.field("目标文件夹").children(|ui| {
-                        ui.row().w_fill().gap(8).children(|ui| {
-                            ui.text_input(&mut draft.rule.target_path).w_fill();
-                            if ui.button("浏览…").outline().clicked() {
-                                pick_folder = true;
-                            }
+                    ui.field("目标文件夹")
+                        .description(target_hint)
+                        .children(|ui| {
+                            ui.row().w_fill().gap(8).children(|ui| {
+                                ui.text_input(&mut draft.rule.target_path).w_fill();
+                                if ui.button("浏览…").outline().clicked() {
+                                    pick_folder = true;
+                                }
+                            });
                         });
-                    });
                     ui.field("ZIP 文件名")
                         .description("只在「压缩为 ZIP」时使用，留空为 Archive {date:yyyy-MM-dd}")
                         .children(|ui| {
