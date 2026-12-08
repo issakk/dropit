@@ -71,6 +71,7 @@ pub fn show(app: &mut DropLite, ui: &mut Ui<'_>, profile_id: &str) {
             logging::info("drop ignored: paused");
         } else if busy {
             logging::info("drop ignored: still busy");
+            app.notify_busy();
         } else {
             app.start_job(profile_id, dropped);
         }

@@ -188,6 +188,17 @@ impl DropLite {
         }
     }
 
+    /// 上一批还没处理完时又拖进来：给一个明确的气泡提示。
+    pub fn notify_busy(&mut self) {
+        if let Some(tray) = &self.tray {
+            tray.balloon(
+                "DropLite",
+                "上一批文件还在处理中，请等旋转动画结束后再拖",
+                Balloon::Info,
+            );
+        }
+    }
+
     /// 后台上处理一批拖入的文件。
     pub fn start_job(&mut self, profile_id: &str, paths: Vec<PathBuf>) {
         let Some(profile) = self.config.profile(profile_id).cloned() else {
