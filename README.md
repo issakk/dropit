@@ -3,23 +3,26 @@
 受 [DropIt](https://www.dropitproject.com/) 启发、为 Windows 打造的悬浮式文件自动处理工具。
 把文件拖到桌面悬浮图标上，DropLite 会按你定义的规则自动**移动 / 复制 / 回收 / 压缩 / 解压 / 重命名 / 打开**它们。
 
+界面用 [CPUI](https://github.com/DEEIX-AI/cpui) 重写：CPUI 是纯 CPU 渲染的原生 Rust 即时模式 UI 框架，
+不依赖 GPU、浏览器或 .NET 运行时，托盘与窗口都是 Win32 原生调用。
+
 ![build](https://github.com/issakk/dropit/actions/workflows/build.yml/badge.svg)
 
 ## 特性
 
-- 🎯 **悬浮图标**：常驻桌面、置顶、可拖动、不抢焦点（`WS_EX_NOACTIVATE`），空闲时零 CPU（纯事件驱动，无轮询）
-- 👥 **多档案（Profile）**：每个档案一个独立悬浮图标，各自的归属颜色、位置与规则集
+- 🎯 **悬浮图标**：常驻桌面、置顶、可拖动、不抢焦点，空闲时零 CPU（纯事件驱动，无轮询）
+- 👥 **多档案（Profile）**：每个档案一个独立悬浮图标，各自的颜色、位置与规则集
 - 📦 **8 种动作**：移动、复制、回收站删除（走 Shell，可还原）、压缩 ZIP、解压、重命名、打开、忽略
 - 🔀 **规则自上而下匹配**：支持文件掩码（`*.jpg;*.png`），空掩码匹配一切
-- ⚡ **高性能**：多核并行处理、批量文件一次 Shell 调用、1 MB 缓冲流式压缩、原子写配置、单实例
-- 📁 **同名冲突策略**：自动重命名 / 覆盖 / 跳过
+- ⚡ **高性能**：多核并行处理、批量文件一次 Shell 调用、原子写配置、单实例
+- 📁 **同名冲突策略**：自动重命名 / 覆盖 / 跳过（对 ZIP 条目同样生效）
 - 🧮 **模板变量**：ZIP 名与重命名模板支持 `{name}` `{ext}` `{date:yyyy-MM-dd}` `{n}`
-- 📜 **处理日志**：每次拖放的明细与错误按日写入日志文件（保留 14 天），托盘一键打开；全局异常兜底不再静默崩溃
-- 👀 **拖入预览**：拖着文件悬停在图标上时，提示将命中的规则与目标位置
+- 📜 **处理日志**：每次拖放的明细与错误按日写入日志文件（保留 14 天），托盘一键打开
+- 👀 **拖入预览**：拖着文件悬停在图标上时，旁边列出这个档案会命中的规则
 - 🛡 **越界保护**：显示器变更后图标自动拉回可见区域，托盘可一键重置图标位置
-- 🗂 **常用分类一键添加**：内置图片/视频/音频/文档/压缩包/安装包/字体/代码等 12 类常用掩码，设置里一键生成规则
+- 🗂 **常用分类一键添加**：内置图片/视频/音频/文档/压缩包/安装包/字体/代码等 12 类常用掩码
 - 🇨🇳 **中文界面**：设置窗口、规则编辑、托盘菜单与通知全部为简体中文
-- 🖥 **零依赖部署**：.NET 9 自包含单文件 exe（ReadyToRun 预编译），无需安装运行时
+- 🖥 **零依赖部署**：单个 exe，不带运行时；内存占用比任何 Electron/WinForms 方案都小
 
 ## 下载
 
@@ -43,8 +46,17 @@
 | 重置图标位置 | 把所有悬浮图标拉回屏幕右上角（找不到图标时用） |
 | 暂停处理 | 暂停所有拖放处理 |
 | 开机自启 | 写入 HKCU Run 注册表 |
-| 打开日志文件夹 | 打开 %APPDATA%\DropLite\logs（按日滚动，保留 14 天） |
+| 打开日志文件夹 | 打开 `%APPDATA%\DropLite\logs`（按日滚动，保留 14 天） |
 | 退出 | 退出 |
+
+### 设置窗口
+
+- 左栏是档案列表：新建、重命名、删除（删除会二次确认）
+- 右侧是规则表格：添加、编辑、上移、下移、删除；表头点击排序、双击某行直接编辑
+- 「常用分类」下拉可以一键生成常见分类的规则
+- 底部是通用设置：开机自启、完成通知气泡、图标大小（32–160）
+
+规则在对话框里编辑：名称、动作、文件掩码、目标文件夹（可浏览选择）、ZIP 文件名、冲突策略。
 
 ## 规则语法
 
@@ -57,19 +69,22 @@
   | --- | --- |
   | `{name}` | 原文件名（不含扩展名） |
   | `{ext}` | 扩展名（含点，如 `.jpg`） |
-  | `{date:yyyy-MM-dd}` | 当前日期时间（任意 .NET 格式） |
+  | `{date:yyyy-MM-dd}` | 当前日期时间（.NET 风格的格式串） |
   | `{n}` | 本次批次内的序号（从 0 开始） |
 
   示例模板：`{name}_{date:yyyyMMdd}{ext}` → `photo.jpg` 变 `photo_20260927.jpg`
+
+  日期格式化支持 `y` `M` `d` `H` `h` `m` `s` `f` `t` 这些占位符，以及 `\` 转义和引号内的原样文本；
+  月名与星期名按数字输出，不依赖区域设置。
 
 ## 动作说明
 
 | 动作 | 行为 |
 | --- | --- |
-| Move | 移动到目标文件夹（跨卷目录自动复制后删除源） |
+| Move | 移动到目标文件夹（跨卷自动复制后删除源） |
 | Copy | 复制到目标文件夹，原文件保留 |
 | Recycle (delete) | 发送到回收站（整个批次一次 Shell 调用） |
-| Compress to ZIP | 追加进目标文件夹下的 ZIP；已存在的压缩包会继续追加，条目重名按“目标已存在时”策略处理（自动重命名 / 覆盖 / 跳过） |
+| Compress to ZIP | 追加进目标文件夹下的 ZIP；已存在的压缩包会继续追加，条目重名按「目标已存在时」策略处理 |
 | Extract ZIP | 解压到目标文件夹（默认为压缩包同目录的同名文件夹），带 zip-slip 防护 |
 | Rename | 按模板重命名 |
 | Open | 用系统默认程序打开 |
@@ -77,38 +92,60 @@
 
 ## 配置文件
 
-`%APPDATA%\DropLite\config.json`（UTF-8，可直接编辑；程序运行时由设置窗口原子覆写）
+`%APPDATA%\DropLite\config.json`（UTF-8，可直接编辑；设置窗口保存时原子覆写）。
 
-## 本地构建（可选）
+格式与旧版（.NET）完全一致：`camelCase` 字段、动作与冲突策略按数字保存，所以**旧的配置文件可以直接沿用**。
+
+| 字段 | 含义 |
+| --- | --- |
+| `profiles[]` | 档案：`id` `name` `iconColorArgb` `x` `y` `showIcon` `destinations[]` |
+| `profiles[].destinations[]` | 规则：`name` `action` `pattern` `targetPath` `zipName` `conflict` |
+| `startWithWindows` | 开机自启 |
+| `showNotifications` | 处理完成后弹气泡 |
+| `iconSize` | 悬浮图标边长（逻辑像素） |
+
+动作编号：`0` 移动、`1` 复制、`2` 回收、`3` 压缩、`4` 解压、`5` 重命名、`6` 打开、`7` 忽略。
+冲突策略编号：`0` 自动重命名、`1` 覆盖、`2` 跳过。
+
+## 与旧版本（.NET / WinForms）的差异
+
+功能一一对应，界面按 CPUI 的组件与观感重做，不照搬 WinForms 的布局：
+
+- **拖入预览**：旧版气泡显示「第一条命中的规则 + 目标」；CPUI 只告诉应用「有文件悬停」、不给文件名，
+  所以改成在图标旁列出该档案的全部规则（自上而下），信息更全
+- **设置窗口**：左栏档案 + 右侧规则表格 + 对话框，替代原来的下拉框与分组框
+- **托盘图标**：运行时按档案颜色绘制，不再依赖 `app.ico` 资源
+- **无运行时依赖**：Rust 静态编译，单个 exe 直接跑；配置文件与日志目录不变
+
+## 开发
+
+需要 Rust 1.89+（CPUI 用到 edition 2024）。界面依赖固定到 CPUI 的一个提交，避免上游未发布改动影响构建。
 
 ```bash
-dotnet publish src/DropLite/DropLite.csproj -c Release -o publish
+cargo check --all-targets   # 类型检查
+cargo test                  # 单元测试（规则匹配、模板、配置读写、ZIP、解压越界）
+cargo build --release       # 产物在 target/release/DropLite.exe
 ```
 
-产物为 `publish/DropLite.exe`（自包含单文件，约几十 MB，ReadyToRun + 压缩）。
-本项目以 GitHub Actions 为准：推送后 CI 自动构建并上传 artifact。
+CI（`.github/workflows/build.yml`，windows-latest）跑同样的检查并产出 exe；失败时会把编译/测试输出贴到提交评论。
 
-## 项目结构
+代码结构：
 
-```
-src/DropLite/
-├── Program.cs                  入口：单实例互斥、HiDPI 初始化
-├── AppContext.cs               托盘图标、档案窗口管理、通知、首次运行默认档案
-├── Models/AppModels.cs         Profile / Destination / AppConfig
-├── Services/
-│   ├── ConfigStore.cs          JSON 配置读写（原子写）与深拷贝
-│   ├── FileProcessor.cs        规则匹配 + 并行动作引擎（8 种动作）
-│   ├── ShellDelete.cs          SHFileOperation 回收站删除
-│   ├── IconFactory.cs          GDI+ 矢量绘制悬浮图标 / 托盘图标
-│   └── AutoStart.cs            开机自启（HKCU Run）
-└── UI/
-    ├── FloatingIconForm.cs     悬浮图标窗（拖放接收 / 拖动 / 忙碌动画）
-    ├── SettingsForm.cs         设置窗口（档案与规则管理）
-    ├── DestinationEditorForm.cs 规则编辑器
-    └── Dialogs.cs              通用输入对话框
-```
+| 文件 | 职责 |
+| --- | --- |
+| `src/main.rs` | 启动：单实例、日志兜底、主题与入口 |
+| `src/app.rs` | 应用状态、窗口编排、托盘事件、后台处理接线 |
+| `src/model.rs` | 配置模型（与旧版 JSON 兼容）、常用分类 |
+| `src/rules.rs` | 掩码匹配、模板变量、环境变量、按规则分组 |
+| `src/process.rs` | 处理引擎：8 种动作、冲突策略、并行、ZIP |
+| `src/store.rs` / `src/logging.rs` / `src/clock.rs` | 配置原子读写、按日日志、本地时间与格式化 |
+| `src/tray.rs` | Win32 托盘：隐藏消息窗、右键菜单、气泡 |
+| `src/platform.rs` | 回收站、默认程序打开、开机自启、单实例 |
+| `src/brand.rs` | 品牌圆盘的像素渲染（托盘 HICON） |
+| `src/ui/floating.rs` | 悬浮图标窗口：圆盘绘制、拖动、拖放、右键菜单 |
+| `src/ui/preview.rs` | 拖入预览窗口 |
+| `src/ui/settings.rs` | 设置窗口与规则编辑对话框 |
 
-## 致谢与许可
+## 许可证
 
-灵感来自 [DropIt](https://www.dropitproject.com/)（本仓库与其无代码关系）。
-代码以 [MIT](LICENSE) 许可发布。
+MIT
