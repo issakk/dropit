@@ -16,7 +16,7 @@ mod store;
 mod tray;
 mod ui;
 
-use cpui::{Appearance, Color, Locale, Options, Theme};
+use cpui::{Appearance, Locale, Options};
 
 fn main() -> Result<(), cpui::Error> {
     // 全局兜底：任何线程的 panic 都写进日志，别静默消失。
@@ -37,14 +37,11 @@ fn main() -> Result<(), cpui::Error> {
         store::config_path().display()
     ));
 
-    let accent = Color::hex(0x4A90D9);
+    // 固定深色：浅色系统上也用同一套配色，标题栏一并变深。
     let options = Options::new("DropLite")
-        .themes(
-            Theme::light().with_accent(accent),
-            Theme::dark().with_accent(accent),
-        )
+        .theme(ui::theme())
         .locale(Locale::system())
-        .appearance(Appearance::System);
+        .appearance(Appearance::Dark);
 
     cpui::run_in_background(options, app::DropLite::start(Some(single)))
 }

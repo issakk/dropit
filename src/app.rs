@@ -36,16 +36,6 @@ struct JobDone {
     result: ProcessResult,
 }
 
-/// 正在拖动悬浮图标的起点。
-pub struct Drag {
-    /// 哪个档案的图标。
-    pub profile: String,
-    /// 按下时指针的屏幕坐标。
-    pub screen: (f32, f32),
-    /// 按下时窗口左上角的位置。
-    pub window: (f32, f32),
-}
-
 /// 应用本身。
 pub struct DropLite {
     /// 当前配置。
@@ -62,8 +52,8 @@ pub struct DropLite {
     pub hover: HashSet<String>,
     /// 已经做过首帧越界校正的窗口。
     pub placed: HashSet<String>,
-    /// 正在拖动的图标。
-    pub dragging: Option<Drag>,
+    /// 按住图标、可能开始拖动的起点（屏幕坐标）。
+    pub dragging: Option<(f32, f32)>,
     /// 这一帧要画的圆盘状态。
     pub paint: Option<floating::Paint>,
     /// 设置窗口的状态。

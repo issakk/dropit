@@ -278,6 +278,101 @@ pub fn message_box(text: &str, _title: &str) {
     eprintln!("{text}");
 }
 
+// ---------------------------------------------------------------- 右键菜单
+
+/// 系统右键菜单里的一项。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuEntry {
+    /// 一条分隔线。
+    Separator,
+    /// 一行文字，可以带勾。
+    Item {
+        /// 显示的文字。
+        label: String,
+        /// 是否打勾。
+        checked: bool,
+    },
+}
+
+/// 取窗口的原生句柄，给系统菜单当 owner（菜单要靠它定位和抢前台）。
+#[cfg(windows)]
+pub fn menu_owner(ui: &cpui::Ui<'_>) -> Option<isize> {
+    use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let handle = ui.window_handle().ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(window) => Some(window.hwnd.get()),
+        _ => None,
+    }
+}
+
+/// 非 Windows 平台没有系统菜单。
+#[cfg(not(windows))]
+pub fn menu_owner(_ui: &cpui::Ui<'_>) -> Option<isize> {
+    None
+}
+
+/// 在光标处弹出系统右键菜单，返回选中的条目在 `entries` 里的下标。
+///
+/// 菜单是系统画的弹出窗，不受悬浮窗尺寸限制，点到外面会自己消失。
+#[cfg(windows)]
+pub fn popup_menu(owner: isize, entries: &[MenuEntry]) -> Option<usize> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_CHECKED, MF_SEPARATOR,
+        MF_STRING, PostMessageW, SetForegroundWindow, TrackPopupMenu, TPM_RETURNCMD,
+        TPM_RIGHTBUTTON, WM_NULL,
+    };
+
+    let owner = owner as *mut core::ffi::c_void;
+    // SAFETY: 临时菜单句柄在弹出期间有效、用完立即销毁；文字缓冲在调用期间有效。
+    unsafe {
+        let handle = CreatePopupMenu();
+        if handle.is_null() {
+            return None;
+        }
+        for (index, entry) in entries.iter().enumerate() {
+            match entry {
+                MenuEntry::Separator => {
+                    AppendMenuW(handle, MF_SEPARATOR, 0, std::ptr::null());
+                }
+                MenuEntry::Item { label, checked } => {
+                    let mut flags = MF_STRING;
+                    if *checked {
+                        flags |= MF_CHECKED;
+                    }
+                    let text: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+                    // 编号从 1 开始：0 表示菜单被取消。
+                    AppendMenuW(handle, flags, index + 1, text.as_ptr());
+                }
+            }
+        }
+
+        let mut point = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut point);
+        // 不先把 owner 拉成前台，点菜单外面它不会消失。
+        SetForegroundWindow(owner);
+        let selected = TrackPopupMenu(
+            handle,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            owner,
+            std::ptr::null(),
+        );
+        PostMessageW(owner, WM_NULL, 0, 0);
+        DestroyMenu(handle);
+        (selected > 0).then(|| selected as usize - 1)
+    }
+}
+
+/// 非 Windows 平台不弹菜单。
+#[cfg(not(windows))]
+pub fn popup_menu(_owner: isize, _entries: &[MenuEntry]) -> Option<usize> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

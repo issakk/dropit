@@ -3,13 +3,25 @@
 //! 改的是 `draft`（配置副本），「保存并应用」才写回配置并重建悬浮窗；
 //! 「取消」直接关窗口，草稿丢掉。
 
-use cpui::{FileDialog, IconName, Options, Style, TableColumn, Ui};
+use cpui::{Color, FileDialog, IconName, Options, Style, TableColumn, Ui};
 
 use crate::app::DropLite;
 use crate::model::{self, Action, Config, Conflict, Profile, Rule};
 
 /// 左栏宽度。
-const SIDEBAR_WIDTH: f32 = 208.0;
+const SIDEBAR_WIDTH: f32 = 212.0;
+
+/// 新档案可以挑的图标颜色。
+const ICON_COLORS: [Color; 8] = [
+    Color::hex(0x4A90D9),
+    Color::hex(0x2FB6A8),
+    Color::hex(0x48B36B),
+    Color::hex(0xD9A441),
+    Color::hex(0xE07B39),
+    Color::hex(0xDE5B5B),
+    Color::hex(0x9B7BE0),
+    Color::hex(0x7A8794),
+];
 
 /// 动作下拉的选项，顺序与枚举一致。
 const ACTIONS: [(Action, &str); 8] = [
@@ -49,6 +61,10 @@ pub struct Settings {
     pub name_draft: Option<NameDraft>,
     /// 等待确认删除的档案序号。
     pub confirm_delete: Option<usize>,
+    /// 正在编辑的图标颜色（`0xRRGGBB`）。
+    pub icon_color: u32,
+    /// `icon_color` 是从哪个档案同步来的。
+    pub icon_color_source: Option<String>,
 }
 
 impl Settings {
@@ -65,6 +81,7 @@ impl Settings {
         self.rule_draft = None;
         self.name_draft = None;
         self.confirm_delete = None;
+        self.icon_color_source = None;
     }
 }
 
@@ -87,8 +104,8 @@ pub struct NameDraft {
 /// 设置窗口的窗口参数。
 pub fn options() -> Options {
     Options::new("DropLite — 设置")
-        .size(900, 640)
-        .min_size(760, 540)
+        .size(920, 660)
+        .min_size(780, 560)
 }
 
 /// 设置窗口里需要落到数据上的操作。
@@ -124,152 +141,131 @@ pub fn show(app: &mut DropLite, ui: &mut Ui<'_>) {
         }
         let profile_before = state.selected_profile;
 
-        ui.row().fill().children(|ui| {
-            // ---------------------------------------------------- 左栏：档案
-            ui.container(
-                Style::column()
-                    .w(SIDEBAR_WIDTH)
-                    .fill()
-                    .p(12)
-                    .gap(4)
-                    .bg(theme.muted),
-            )
-            .children(|ui| {
-                ui.text("DropLite").font_semibold();
-                ui.text("把文件拖到悬浮图标上")
-                    .text_sm()
-                    .text_color(theme.muted_foreground);
-                ui.separator();
-                ui.text("档案")
-                    .text_sm()
-                    .text_color(theme.muted_foreground);
+        ui.row().h_fill().children(|ui| {
+            // -------------------------------------------------- 左栏：档案
+            sidebar(ui, state);
 
-                for (index, profile) in state.draft.profiles.iter().enumerate() {
-                    ui.sidebar_item(&mut state.selected_profile, index, &profile.name)
-                        .icon(IconName::Folder)
-                        .badge(profile.destinations.len());
-                }
-                ui.separator();
-                if ui.button("+ 新建档案").ghost().w_fill().clicked() {
-                    state.name_draft = Some(NameDraft {
-                        index: None,
-                        value: "新建档案".into(),
-                    });
-                    ui.open_dialog("profile-name");
-                }
-            });
-
-            // ---------------------------------------------------- 右栏：内容
-            ui.container(Style::column().fill().p(16).gap(10))
-                .children(|ui| {
-                    let index = state.selected_profile;
-                    let Some(profile) = state.draft.profiles.get(index) else {
-                        ui.text("还没有档案，先在左边新建一个").muted();
-                        return;
-                    };
-                    let name = profile.name.clone();
-                    let rules: Vec<Rule> = profile.destinations.clone();
-
-                    ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        ui.text(&name).text_size(20.0).font_semibold();
-                        ui.spacer();
-                        if ui.button("重命名").outline().small().clicked() {
-                            state.name_draft = Some(NameDraft {
-                                index: Some(index),
-                                value: name.clone(),
-                            });
-                            ui.open_dialog("profile-name");
+            // -------------------------------------------------- 右栏：内容
+            ui.container(Style::column().fill()).children(|ui| {
+                ui.container(Style::column().fill().p(18).gap(12))
+                    .children(|ui| {
+                        let index = state.selected_profile;
+                        let Some(current) = state.draft.profiles.get(index) else {
+                            empty_profiles(ui);
+                            return;
+                        };
+                        let name = current.name.clone();
+                        let id = current.id.clone();
+                        let rules: Vec<Rule> = current.destinations.clone();
+                        let (red, green, blue) = current.icon_rgb();
+                        if state.icon_color_source.as_deref() != Some(id.as_str()) {
+                            state.icon_color_source = Some(id);
+                            state.icon_color =
+                                (u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue);
                         }
-                        if ui.button("删除档案").danger().small().clicked() {
-                            state.confirm_delete = Some(index);
-                        }
-                    });
 
-                    ui.switch(
-                        &mut state.draft.profiles[index].show_icon,
-                        "在桌面上显示悬浮图标",
-                    );
-
-                    ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        ui.text("规则").font_semibold();
-                        ui.text("自上而下，第一条命中生效").text_sm().muted();
-                        ui.spacer();
-                        if ui.button("添加规则").primary().small().clicked() {
-                            state.rule_draft = Some(RuleDraft {
-                                index: None,
-                                rule: Rule::default(),
-                            });
-                            ui.open_dialog("rule-editor");
-                        }
-                        let presets = ui.button("常用分类").outline().small().response();
-                        ui.dropdown_menu(&presets).children(|ui| {
-                            for (preset_index, preset) in model::PRESETS.iter().enumerate() {
-                                if ui.menu_item(preset.name).clicked() {
-                                    step = Step::Preset(preset_index);
+                        // 标题：颜色 + 名称 + 改名 / 删除
+                        ui.row().w_fill().items_center().gap(12).children(|ui| {
+                            let mut color = Color::hex(state.icon_color);
+                            let before = color;
+                            ui.color_picker(&mut color)
+                                .presets(&ICON_COLORS)
+                                .tooltip("图标颜色");
+                            if color != before {
+                                let (red, green, blue) = rgb(color);
+                                state.icon_color = (u32::from(red) << 16)
+                                    | (u32::from(green) << 8)
+                                    | u32::from(blue);
+                                if let Some(profile) = state.draft.profiles.get_mut(index) {
+                                    profile.set_icon_rgb(red, green, blue);
                                 }
                             }
-                        });
-                    });
-
-                    let columns = [
-                        TableColumn::new("序号").w(44),
-                        TableColumn::new("名称").w(150),
-                        TableColumn::new("动作").w(88),
-                        TableColumn::new("掩码").w(180),
-                        TableColumn::new("目标"),
-                    ];
-                    let mut selected = state.selected_rule;
-                    let table = ui
-                        .table(&columns, rules.len())
-                        .selected(&mut selected)
-                        .h_fill()
-                        .show(|row, row_index| {
-                            let rule = &rules[row_index];
-                            row.text(row_index + 1);
-                            row.text(&rule.name);
-                            row.text(rule.action.label());
-                            row.text(rule.pattern_label()).truncate();
-                            row.text(rule.target_label()).truncate();
-                        });
-                    state.selected_rule = selected;
-                    if let Some(row_index) = table.activated() {
-                        if let Some(rule) = rules.get(row_index) {
-                            state.rule_draft = Some(RuleDraft {
-                                index: Some(row_index),
-                                rule: rule.clone(),
+                            ui.column().gap(2).children(|ui| {
+                                ui.text(&name).text_size(20.0).font_semibold();
+                                ui.text(format_args!("{} 条规则", rules.len()))
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground);
                             });
-                            ui.open_dialog("rule-editor");
-                        }
-                    }
+                            ui.spacer();
+                            if ui.button("重命名").outline().small().clicked() {
+                                state.name_draft = Some(NameDraft {
+                                    index: Some(index),
+                                    value: name.clone(),
+                                });
+                                ui.open_dialog("profile-name");
+                            }
+                            if ui.button("删除档案").danger().small().clicked() {
+                                state.confirm_delete = Some(index);
+                            }
+                        });
 
-                    ui.row().w_fill().items_center().gap(6).children(|ui| {
-                        let has_selection = state.selected_rule.is_some();
-                        if ui
-                            .button("↑ 上移")
-                            .outline()
-                            .small()
-                            .disabled(!has_selection)
-                            .clicked()
-                        {
-                            step = Step::MoveRule(-1);
-                        }
-                        if ui
-                            .button("↓ 下移")
-                            .outline()
-                            .small()
-                            .disabled(!has_selection)
-                            .clicked()
-                        {
-                            step = Step::MoveRule(1);
-                        }
-                        if ui
-                            .button("编辑")
-                            .outline()
-                            .small()
-                            .disabled(!has_selection)
-                            .clicked()
-                        {
-                            if let Some(row_index) = state.selected_rule {
+                        // 悬浮图标：开关 + 大小靠在一起
+                        ui.row().w_fill().items_center().gap(16).children(|ui| {
+                            ui.switch(
+                                &mut state.draft.profiles[index].show_icon,
+                                "在桌面上显示悬浮图标",
+                            );
+                            ui.row().items_center().gap(6).children(|ui| {
+                                ui.text("图标大小")
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground);
+                                ui.number_input(
+                                    &mut state.draft.icon_size,
+                                    model::ICON_SIZE_MIN..=model::ICON_SIZE_MAX,
+                                )
+                                .w(76.0);
+                            });
+                        });
+
+                        // 规则：标题 + 操作 + 表
+                        ui.row().w_fill().items_center().gap(8).children(|ui| {
+                            ui.text("规则").font_semibold();
+                            ui.text("自上而下，第一条命中生效")
+                                .text_sm()
+                                .text_color(theme.muted_foreground);
+                            ui.spacer();
+                            if ui.button("添加规则").primary().small().clicked() {
+                                state.rule_draft = Some(RuleDraft {
+                                    index: None,
+                                    rule: Rule::default(),
+                                });
+                                ui.open_dialog("rule-editor");
+                            }
+                            let presets = ui.button("常用分类").outline().small().response();
+                            ui.dropdown_menu(&presets).children(|ui| {
+                                for (preset_index, preset) in model::PRESETS.iter().enumerate() {
+                                    if ui.menu_item(preset.name).clicked() {
+                                        step = Step::Preset(preset_index);
+                                    }
+                                }
+                            });
+                        });
+
+                        if rules.is_empty() {
+                            empty_rules(ui, &theme, &mut step);
+                        } else {
+                            let columns = [
+                                TableColumn::new("序号").w(40),
+                                TableColumn::new("名称").w(132),
+                                TableColumn::new("动作").w(96),
+                                TableColumn::new("掩码").w(140),
+                                TableColumn::new("目标"),
+                            ];
+                            let mut selected = state.selected_rule;
+                            let table = ui
+                                .table(&columns, rules.len())
+                                .selected(&mut selected)
+                                .h_fill()
+                                .show(|row, row_index| {
+                                    let rule = &rules[row_index];
+                                    row.text(row_index + 1);
+                                    row.text(&rule.name);
+                                    row.text(rule.action.label());
+                                    row.text(rule.pattern_label()).truncate();
+                                    row.text(rule.target_label()).truncate();
+                                });
+                            state.selected_rule = selected;
+                            if let Some(row_index) = table.activated() {
                                 if let Some(rule) = rules.get(row_index) {
                                     state.rule_draft = Some(RuleDraft {
                                         index: Some(row_index),
@@ -278,46 +274,86 @@ pub fn show(app: &mut DropLite, ui: &mut Ui<'_>) {
                                     ui.open_dialog("rule-editor");
                                 }
                             }
+
+                            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                let has_selection = state.selected_rule.is_some();
+                                if ui
+                                    .button("上移")
+                                    .outline()
+                                    .small()
+                                    .disabled(!has_selection)
+                                    .clicked()
+                                {
+                                    step = Step::MoveRule(-1);
+                                }
+                                if ui
+                                    .button("下移")
+                                    .outline()
+                                    .small()
+                                    .disabled(!has_selection)
+                                    .clicked()
+                                {
+                                    step = Step::MoveRule(1);
+                                }
+                                if ui
+                                    .button("编辑")
+                                    .outline()
+                                    .small()
+                                    .disabled(!has_selection)
+                                    .clicked()
+                                {
+                                    if let Some(row_index) = state.selected_rule {
+                                        if let Some(rule) = rules.get(row_index) {
+                                            state.rule_draft = Some(RuleDraft {
+                                                index: Some(row_index),
+                                                rule: rule.clone(),
+                                            });
+                                            ui.open_dialog("rule-editor");
+                                        }
+                                    }
+                                }
+                                if ui
+                                    .button("删除")
+                                    .danger()
+                                    .small()
+                                    .disabled(!has_selection)
+                                    .clicked()
+                                {
+                                    step = Step::DeleteRule;
+                                }
+                                ui.spacer();
+                                ui.text(format_args!("共 {} 条", rules.len()))
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground);
+                            });
                         }
-                        if ui
-                            .button("删除")
-                            .danger()
-                            .small()
-                            .disabled(!has_selection)
-                            .clicked()
-                        {
-                            step = Step::DeleteRule;
-                        }
-                        ui.spacer();
-                        ui.text(format_args!("共 {} 条", rules.len())).text_sm().muted();
                     });
 
-                    ui.separator();
-                    ui.row().w_fill().items_center().gap(20).children(|ui| {
-                        ui.switch(&mut state.draft.start_with_windows, "开机自启");
-                        ui.switch(
-                            &mut state.draft.show_notifications,
-                            "处理完成后显示通知气泡",
-                        );
-                        ui.row().items_center().gap(8).children(|ui| {
-                            ui.text("图标大小").text_sm().muted();
-                            ui.number_input(
-                                &mut state.draft.icon_size,
-                                model::ICON_SIZE_MIN..=model::ICON_SIZE_MAX,
-                            )
-                            .w(96.0);
-                        });
-                    });
-
-                    ui.row().w_fill().justify_end().gap(8).children(|ui| {
-                        if ui.button("取消").outline().clicked() {
-                            cancel = true;
-                        }
-                        if ui.button("保存并应用").primary().clicked() {
-                            save = true;
-                        }
-                    });
+                // 底栏：通用设置 + 保存 / 取消
+                ui.separator();
+                ui.container(
+                    Style::row()
+                        .w_fill()
+                        .items_center()
+                        .px(16)
+                        .py(12)
+                        .gap(14),
+                )
+                .children(|ui| {
+                    ui.switch(&mut state.draft.start_with_windows, "开机自启");
+                    ui.switch(
+                        &mut state.draft.show_notifications,
+                        "处理完成后显示通知气泡",
+                    );
+                    ui.spacer();
+                    if ui.button("取消").outline().clicked() {
+                        cancel = true;
+                    }
+                    if ui.button("保存并应用").primary().clicked() {
+                        save = true;
+                    }
                 });
+            });
         });
 
         if profile_before != state.selected_profile {
@@ -365,6 +401,11 @@ pub fn show(app: &mut DropLite, ui: &mut Ui<'_>) {
                         let hue = (state.draft.profiles.len() * 67) % 360;
                         let (red, green, blue) = hue_color(hue as i32);
                         profile.set_icon_rgb(red, green, blue);
+                        // 别把新图标压在已有图标身上。
+                        if let Some(last) = state.draft.profiles.last() {
+                            profile.x = last.x + 12;
+                            profile.y = last.y + 12;
+                        }
                         state.draft.profiles.push(profile);
                         state.selected_profile = state.draft.profiles.len() - 1;
                         state.selected_rule = None;
@@ -478,6 +519,7 @@ pub fn show(app: &mut DropLite, ui: &mut Ui<'_>) {
                     .selected_profile
                     .min(state.draft.profiles.len().saturating_sub(1));
                 state.selected_rule = None;
+                state.icon_color_source = None;
             } else if !ui.is_dialog_open("delete-profile") {
                 state.confirm_delete = None;
             }
@@ -537,6 +579,99 @@ pub fn show(app: &mut DropLite, ui: &mut Ui<'_>) {
     } else if cancel {
         ui.close_window();
     }
+}
+
+/// 左栏：品牌头、档案列表、新建档案。
+fn sidebar(ui: &mut Ui<'_>, state: &mut Settings) {
+    let theme = ui.theme();
+    ui.container(
+        Style::column()
+            .w(SIDEBAR_WIDTH)
+            .h_fill()
+            .p(12)
+            .gap(2)
+            .bg(theme.muted),
+    )
+    .children(|ui| {
+        ui.container(Style::column().gap(2).px(8).pt(6).pb(10))
+            .children(|ui| {
+                ui.text("DropLite").text_size(17.0).font_semibold();
+                ui.text("把文件拖到悬浮图标上")
+                    .text_sm()
+                    .text_color(theme.muted_foreground);
+            });
+
+        ui.sidebar_label("档案");
+        for (index, profile) in state.draft.profiles.iter().enumerate() {
+            ui.sidebar_item(&mut state.selected_profile, index, &profile.name)
+                .icon(IconName::Folder)
+                .badge(profile.destinations.len());
+        }
+
+        ui.spacer();
+        ui.separator();
+        if ui
+            .button("新建档案")
+            .icon(IconName::Plus)
+            .ghost()
+            .w_fill()
+            .clicked()
+        {
+            state.name_draft = Some(NameDraft {
+                index: None,
+                value: "新建档案".into(),
+            });
+            ui.open_dialog("profile-name");
+        }
+    });
+}
+
+/// 一个档案都没有时的占位。
+fn empty_profiles(ui: &mut Ui<'_>) {
+    let theme = ui.theme();
+    ui.container(
+        Style::column()
+            .fill()
+            .items_center()
+            .justify_center()
+            .gap(6),
+    )
+    .children(|ui| {
+        ui.text("还没有档案").text_color(theme.muted_foreground);
+        ui.text("在左边点「新建档案」")
+            .text_sm()
+            .text_color(theme.muted_foreground);
+    });
+}
+
+/// 规则表为空时的占位：直接给一个能点的入口。
+fn empty_rules(ui: &mut Ui<'_>, theme: &cpui::Theme, step: &mut Step) {
+    ui.container(
+        Style::column()
+            .w_fill()
+            .h_fill()
+            .items_center()
+            .justify_center()
+            .gap(8)
+            .rounded(theme.radius_lg)
+            .border(1, theme.border)
+            .border_dashed(),
+    )
+    .children(|ui| {
+        ui.text("还没有规则").text_color(theme.muted_foreground);
+        ui.text("一条规则 = 一类文件 + 一个动作")
+            .text_sm()
+            .text_color(theme.muted_foreground);
+        if ui.button("用常用分类起步").primary().small().clicked() {
+            *step = Step::Preset(0);
+        }
+    });
+}
+
+/// 从 CPUI 颜色取 8 位 RGB。
+fn rgb(color: Color) -> (u8, u8, u8) {
+    let byte = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
+    (byte(color.r), byte(color.g), byte(color.b))
 }
 
 /// 用色相给新档案挑一个显眼的颜色。
