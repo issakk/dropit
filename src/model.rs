@@ -635,7 +635,8 @@ mod tests {
         let written = serde_json::to_value(&config).expect("应当能写回");
         assert_eq!(written["profiles"][0]["destinations"][0]["action"], 3);
         assert_eq!(written["profiles"][0]["destinations"][0]["conflict"], 2);
-        assert_eq!(written["profiles"][0]["iconColorArgb"], 0xFF4A_90D9i64);
+        // .NET 把 0xFF4A90D9 写成有符号 int，读进来什么样就原样写回去。
+        assert_eq!(written["profiles"][0]["iconColorArgb"], -11_890_471);
     }
 
     #[test]
